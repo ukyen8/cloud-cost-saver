@@ -38,6 +38,7 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                 rule_config,
                 self.error_reporter,
                 self.line_marker,
+                self.environment,
             );
         }
         if rule_config.enabled(RuleType::LAMBDA_002, self.environment) {
@@ -62,6 +63,7 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                 rule_config,
                 self.error_reporter,
                 self.line_marker,
+                self.environment,
             );
         }
 
@@ -148,6 +150,14 @@ mod tests_cfn {
                 .lines()
                 .filter(|line| !line.is_empty() && !line.contains("src/fixtures/aws/"))
                 .collect();
+            assert_eq!(
+                actual_lines.len(),
+                self.0.len(),
+                "\nExpected {} violation(s), got {}:\n{}",
+                self.0.len(),
+                actual_lines.len(),
+                actual
+            );
             for (i, expected) in self.0.iter().enumerate() {
                 let expected_str = format!(
                     "{}:{}:{}",

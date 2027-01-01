@@ -1,143 +1,216 @@
+use crate::parsers::normalize_rule_code;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+
+const MAX_INTRINSIC_DEPTH: usize = 32;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CloudFormation {
-    #[serde(rename = "AWSTemplateFormatVersion")]
+    #[serde(
+        rename = "AWSTemplateFormatVersion",
+        default,
+        deserialize_with = "deserialize_optional_string_lossy"
+    )]
     pub awstemplate_format_version: Option<String>,
-    #[serde(rename = "Description")]
+    #[serde(
+        rename = "Description",
+        default,
+        deserialize_with = "deserialize_optional_string_lossy"
+    )]
     pub description: Option<String>,
-    #[serde(rename = "Parameters")]
+    #[serde(rename = "Transform", default)]
+    pub transform: Option<serde_yaml::Value>,
+    #[serde(rename = "Metadata", default)]
+    pub metadata: Option<serde_yaml::Value>,
+    #[serde(rename = "Parameters", default)]
     pub parameters: Option<HashMap<String, Parameter>>,
-    #[serde(rename = "Mappings")]
+    #[serde(rename = "Mappings", default)]
     pub mappings: Option<HashMap<String, Mapping>>,
-    #[serde(rename = "Globals")]
+    #[serde(rename = "Globals", default)]
     pub globals: Option<Globals>,
-    #[serde(rename = "Conditions")]
+    #[serde(rename = "Conditions", default)]
     pub conditions: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "Resources")]
+    #[serde(rename = "Resources", default)]
     pub resources: Option<IndexMap<String, Resource>>,
-    #[serde(rename = "Outputs")]
+    #[serde(rename = "Outputs", default)]
     pub outputs: Option<HashMap<String, Output>>,
+    #[serde(flatten)]
+    pub other: HashMap<String, serde_yaml::Value>,
 }
 
 impl CloudFormation {
+    pub fn template_metadata_suppressions(&self) -> HashSet<String> {
+        self.metadata
+            .as_ref()
+            .map(extract_metadata_suppressions)
+            .unwrap_or_default()
+    }
+
     pub fn resolve_parameters(&mut self, samconfig: Option<&SamConfig>, environment: &str) {
+        // 1. Apply parameter overrides from samconfig.toml (global first, then deploy)
         if let Some(samconfig) = samconfig {
-            let samconfig_section = samconfig
-                .environments
-                .get(environment)
-                .expect("Environment not found in samconfig");
-            // Check if the parameter is overridden in the samconfig
-            if let Some(sam_deploy_parameters) = samconfig_section.deploy.as_ref() {
+            if let Some(samconfig_section) = samconfig.environments.get(environment) {
+                let mut overrides: HashMap<String, String> = HashMap::new();
+                if let Some(global_overrides) = samconfig_section
+                    .global
+                    .as_ref()
+                    .and_then(|g| g.parameters.as_ref())
+                    .and_then(|p| p.parameter_overrides.as_ref())
+                {
+                    overrides.extend(global_overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
+                }
+                if let Some(deploy_overrides) = samconfig_section
+                    .deploy
+                    .as_ref()
+                    .and_then(|d| d.parameters.as_ref())
+                    .and_then(|p| p.parameter_overrides.as_ref())
+                {
+                    overrides.extend(deploy_overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
+                }
+
                 if let Some(parameters) = self.parameters.as_mut() {
                     for (k, v) in parameters.iter_mut() {
-                        if let Some(deploy_params) = sam_deploy_parameters.parameters.as_ref() {
-                            if deploy_params
-                                .parameter_overrides
-                                .as_ref()
-                                .is_some_and(|s| s.get(k).is_some())
-                            {
-                                v.default = deploy_params
-                                    .parameter_overrides
-                                    .as_ref()
-                                    .and_then(|s| s.get(k))
-                                    .map(|s| {
-                                        serde_yaml::Value::String(s.to_string().replace("\"", ""))
-                                    });
-                            }
+                        if let Some(override_val) = overrides.get(k) {
+                            v.default = Some(serde_yaml::Value::String(strip_surrounding_quotes(
+                                override_val,
+                            )));
                         }
                     }
                 }
             }
         }
-        // Replace Global section
-        if let Some(globals) = self.globals.as_mut() {
-            if let Some(function) = globals.function.as_mut() {
-                // Replace function environment variables
-                if let Some(function_environment) = function.get_mut("Environment") {
-                    if let Some(function_environment_variables) =
-                        function_environment.get_mut("Variables")
+
+        // 2. Evaluate all conditions so `!If` / `Fn::If` can be resolved inside Globals and Properties
+        let resolved_conditions = self.evaluate_all_conditions();
+
+        // 3. Resolve intrinsics (!Ref, !FindInMap, !If & long Fn::* forms) across Globals
+        if let Some(mut globals) = self.globals.take() {
+            if let Some(ref mut section) = globals.function {
+                for val in section.values_mut() {
+                    *val = self.resolve_value_full(val, &resolved_conditions, 0);
+                }
+            }
+            if let Some(ref mut section) = globals.api {
+                for val in section.values_mut() {
+                    *val = self.resolve_value_full(val, &resolved_conditions, 0);
+                }
+            }
+            if let Some(ref mut section) = globals.http_api {
+                for val in section.values_mut() {
+                    *val = self.resolve_value_full(val, &resolved_conditions, 0);
+                }
+            }
+            if let Some(ref mut section) = globals.state_machine {
+                for val in section.values_mut() {
+                    *val = self.resolve_value_full(val, &resolved_conditions, 0);
+                }
+            }
+            if let Some(ref mut section) = globals.simple_table {
+                for val in section.values_mut() {
+                    *val = self.resolve_value_full(val, &resolved_conditions, 0);
+                }
+            }
+            self.globals = Some(globals);
+        }
+
+        // 4. Resolve intrinsics across all Resource Properties (and strip AWS::NoValue entries)
+        if let Some(mut resources) = self.resources.take() {
+            for resource in resources.values_mut() {
+                if let Some(props) = resource.properties.as_mut() {
+                    let keys: Vec<String> = props.keys().cloned().collect();
+                    for prop_key in keys {
+                        if let Some(val) = props.get(&prop_key) {
+                            let resolved = self.resolve_value_full(val, &resolved_conditions, 0);
+                            if is_aws_no_value(&resolved) {
+                                props.remove(&prop_key);
+                            } else {
+                                props.insert(prop_key, resolved);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Apply Globals.Function defaults to Lambda resources safely
+            if let Some(global_function_settings) =
+                self.globals.as_ref().and_then(|g| g.function.as_ref())
+            {
+                for resource in resources.values_mut() {
+                    if let AWSResourceType::LambdaFunction
+                    | AWSResourceType::LambdaServerlessFunction = &resource.type_
                     {
-                        if let Some(function_environment_variables_map) =
-                            function_environment_variables.as_mapping_mut()
+                        let properties = resource.properties.get_or_insert_with(HashMap::new);
+
+                        // Merge global function Environment.Variables if defined
+                        if let Some(global_function_envs) = global_function_settings
+                            .get("Environment")
+                            .and_then(|e| e.get("Variables"))
+                            .and_then(|v| v.as_mapping())
                         {
-                            for (_, v) in function_environment_variables_map.iter_mut() {
-                                if let serde_yaml::Value::Tagged(tagged_value) = v {
-                                    match tagged_value.tag.to_string().as_str() {
-                                        "!Ref" => {
-                                            if let Some(ref_value) = tagged_value.value.as_str() {
-                                                if let Some(parameter) = self
-                                                    .parameters
-                                                    .as_ref()
-                                                    .and_then(|p| p.get(ref_value))
-                                                {
-                                                    if let Some(default) =
-                                                        parameter.default.as_ref()
-                                                    {
-                                                        *v = default.clone();
-                                                    }
-                                                }
+                            let env_entry = properties
+                                .entry("Environment".to_string())
+                                .or_insert_with(|| {
+                                    serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
+                                });
+
+                            if let Some(env_map) = env_entry.as_mapping_mut() {
+                                let vars_entry = env_map
+                                    .entry(serde_yaml::Value::String("Variables".to_string()))
+                                    .or_insert_with(|| {
+                                        serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
+                                    });
+
+                                if let Some(env_vars) = vars_entry.as_mapping_mut() {
+                                    for (k, v) in global_function_envs {
+                                        env_vars.entry(k.clone()).or_insert_with(|| v.clone());
+                                    }
+                                }
+                            }
+                        }
+
+                        // Apply Architectures
+                        if let Some(architecture) = global_function_settings.get("Architectures") {
+                            properties
+                                .entry("Architectures".to_string())
+                                .or_insert_with(|| architecture.clone());
+                        }
+
+                        // Apply LoggingConfig
+                        if let Some(logging_config) = global_function_settings.get("LoggingConfig")
+                        {
+                            properties
+                                .entry("LoggingConfig".to_string())
+                                .or_insert_with(|| logging_config.clone());
+                        }
+
+                        // Apply EventInvokeConfig for AWS::Serverless::Function
+                        if let Some(event_invoke_config) =
+                            global_function_settings.get("EventInvokeConfig")
+                        {
+                            if let AWSResourceType::LambdaServerlessFunction = &resource.type_ {
+                                properties
+                                    .entry("EventInvokeConfig".to_string())
+                                    .or_insert_with(|| event_invoke_config.clone());
+                            }
+                        }
+
+                        // Merge Tags if global Tags is a mapping and resource is SAM Function
+                        if let Some(global_tags) = global_function_settings.get("Tags") {
+                            if let Some(global_tags_map) = global_tags.as_mapping() {
+                                match properties.get_mut("Tags") {
+                                    Some(existing_tags) => {
+                                        if let Some(existing_map) = existing_tags.as_mapping_mut() {
+                                            for (k, v) in global_tags_map {
+                                                existing_map
+                                                    .entry(k.clone())
+                                                    .or_insert_with(|| v.clone());
                                             }
                                         }
-                                        "!FindInMap" => {
-                                            if let Some(map_sequence) =
-                                                tagged_value.value.as_sequence()
-                                            {
-                                                let map_name = map_sequence
-                                                    .first()
-                                                    .and_then(|v| v.as_str())
-                                                    .expect("Map name not found");
-                                                let top_level_key = map_sequence.get(1);
-                                                let second_level_key = map_sequence
-                                                    .get(2)
-                                                    .and_then(|v| v.as_str())
-                                                    .expect("Second level key not found");
-
-                                                // Handle nested !Ref in top_level_key
-                                                let top_level_key = if let Some(
-                                                    serde_yaml::Value::Tagged(ref_tagged_value),
-                                                ) = top_level_key
-                                                {
-                                                    if ref_tagged_value.tag == "!Ref" {
-                                                        ref_tagged_value
-                                                            .value
-                                                            .as_str()
-                                                            .and_then(|ref_value| {
-                                                                self.parameters
-                                                                    .as_ref()
-                                                                    .and_then(|p| p.get(ref_value))
-                                                                    .and_then(|parameter| {
-                                                                        parameter.default.clone()
-                                                                    })
-                                                            })
-                                                            .unwrap_or_else(|| {
-                                                                top_level_key.unwrap().clone()
-                                                            })
-                                                    } else {
-                                                        top_level_key.unwrap().clone()
-                                                    }
-                                                } else {
-                                                    top_level_key.unwrap().clone()
-                                                };
-
-                                                if let Some(find_map) = self
-                                                    .mappings
-                                                    .as_ref()
-                                                    .and_then(|m| m.get(map_name))
-                                                {
-                                                    if let Some(taget_value) = find_map.get_value(
-                                                        top_level_key.as_str().unwrap(),
-                                                        second_level_key,
-                                                    ) {
-                                                        *v = taget_value.clone();
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        _ => {}
+                                    }
+                                    None => {
+                                        properties.insert("Tags".to_string(), global_tags.clone());
                                     }
                                 }
                             }
@@ -145,118 +218,81 @@ impl CloudFormation {
                     }
                 }
             }
-        }
-        // Apply Globals to Resources' properties
-        if let Some(resources) = self.resources.as_mut() {
-            for (_, resource) in resources {
-                if let AWSResourceType::LambdaFunction | AWSResourceType::LambdaServerlessFunction =
-                    &resource.type_
-                {
-                    if let Some(global_function_settings) =
-                        self.globals.as_ref().and_then(|g| g.function.as_ref())
-                    {
-                        if let Some(properties) = resource.properties.as_mut() {
-                            // Apply global function environment variables to the resource
-                            let global_function_envs = global_function_settings
-                                .get("Environment")
-                                .and_then(|e| e.get("Variables"))
-                                .and_then(|v| v.as_mapping());
 
-                            let env_vars = properties
-                                .entry("Environment".to_string())
-                                .or_insert_with(|| {
-                                    serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
-                                })
-                                .as_mapping_mut()
-                                .unwrap()
-                                .entry(serde_yaml::Value::String("Variables".to_string()))
-                                .or_insert_with(|| {
-                                    serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
-                                })
-                                .as_mapping_mut()
-                                .unwrap();
-
-                            if let Some(global_function_envs) = global_function_envs {
-                                for (k, v) in global_function_envs {
-                                    env_vars.entry(k.clone()).or_insert_with(|| v.clone());
-                                }
-                            }
-
-                            // Apply architecture
-                            if let Some(architecture) =
-                                global_function_settings.get("Architectures")
-                            {
-                                properties
-                                    .entry("Architectures".to_string())
-                                    .or_insert_with(|| architecture.clone());
-                            }
-
-                            // Apply event maximum retry attempts for serverless lambda function
-                            if let Some(event_invoke_config) =
-                                global_function_settings.get("EventInvokeConfig")
-                            {
-                                if let AWSResourceType::LambdaServerlessFunction = &resource.type_ {
-                                    properties
-                                        .entry("EventInvokeConfig".to_string())
-                                        .or_insert_with(|| event_invoke_config.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            self.resources = Some(resources);
         }
     }
 
     pub fn apply_conditions(&mut self) {
-        if let Some(conditions) = &self.conditions {
-            let mut resolved_conditions: HashMap<String, bool> = HashMap::new();
+        if self.conditions.is_none() {
+            return;
+        }
+        let resolved_conditions = self.evaluate_all_conditions();
 
-            for (name, condition) in conditions {
-                resolved_conditions.insert(name.clone(), self.evaluate_condition(condition));
-            }
-
-            if let Some(resources) = self.resources.as_mut() {
-                resources.retain(|_, resource| {
-                    if let Some(serde_yaml::Value::String(condition_name)) =
-                        resource.other.get("Condition")
-                    {
-                        return *resolved_conditions.get(condition_name).unwrap_or(&true);
-                    }
-                    true
-                });
-            }
+        if let Some(resources) = self.resources.as_mut() {
+            resources.retain(|_, resource| {
+                if let Some(serde_yaml::Value::String(condition_name)) =
+                    resource.other.get("Condition")
+                {
+                    return *resolved_conditions.get(condition_name).unwrap_or(&true);
+                }
+                true
+            });
         }
     }
 
-    fn evaluate_condition(&self, value: &serde_yaml::Value) -> bool {
-        if let serde_yaml::Value::Tagged(tagged) = value {
-            match tagged.tag.to_string().as_str() {
-                "!Equals" => {
-                    if let Some(seq) = tagged.value.as_sequence() {
+    fn evaluate_all_conditions(&self) -> HashMap<String, bool> {
+        let mut resolved = HashMap::new();
+        if let Some(conditions) = &self.conditions {
+            for (name, condition) in conditions {
+                resolved.insert(name.clone(), self.evaluate_condition(condition, 0));
+            }
+        }
+        resolved
+    }
+
+    fn evaluate_condition(&self, value: &serde_yaml::Value, depth: usize) -> bool {
+        if depth > MAX_INTRINSIC_DEPTH {
+            return false;
+        }
+
+        if let Some((intrinsic, inner)) = extract_intrinsic(value) {
+            match intrinsic.as_str() {
+                "Fn::Equals" => {
+                    if let Some(seq) = inner.as_sequence() {
                         if seq.len() == 2 {
-                            let left = self.resolve_value(&seq[0]);
-                            let right = self.resolve_value(&seq[1]);
-                            return left == right;
+                            let empty_conds = HashMap::new();
+                            let left = self.resolve_value_full(&seq[0], &empty_conds, depth + 1);
+                            let right = self.resolve_value_full(&seq[1], &empty_conds, depth + 1);
+                            return values_equal_cfn(&left, &right);
                         }
                     }
                 }
-                "!Not" => {
-                    if let Some(seq) = tagged.value.as_sequence() {
-                        if seq.len() == 1 {
-                            return !self.evaluate_condition(&seq[0]);
+                "Fn::Not" => {
+                    if let Some(seq) = inner.as_sequence() {
+                        if let Some(first) = seq.first() {
+                            return !self.evaluate_condition(first, depth + 1);
                         }
                     }
-                    return !self.evaluate_condition(&tagged.value);
+                    return !self.evaluate_condition(inner, depth + 1);
                 }
-                "!And" => {
-                    if let Some(seq) = tagged.value.as_sequence() {
-                        return seq.iter().all(|v| self.evaluate_condition(v));
+                "Fn::And" => {
+                    if let Some(seq) = inner.as_sequence() {
+                        return seq.iter().all(|v| self.evaluate_condition(v, depth + 1));
                     }
                 }
-                "!Or" => {
-                    if let Some(seq) = tagged.value.as_sequence() {
-                        return seq.iter().any(|v| self.evaluate_condition(v));
+                "Fn::Or" => {
+                    if let Some(seq) = inner.as_sequence() {
+                        return seq.iter().any(|v| self.evaluate_condition(v, depth + 1));
+                    }
+                }
+                "Condition" => {
+                    if let Some(cond_name) = inner.as_str() {
+                        if let Some(cond_expr) =
+                            self.conditions.as_ref().and_then(|c| c.get(cond_name))
+                        {
+                            return self.evaluate_condition(cond_expr, depth + 1);
+                        }
                     }
                 }
                 _ => {}
@@ -265,68 +301,489 @@ impl CloudFormation {
         false
     }
 
-    fn resolve_value(&self, value: &serde_yaml::Value) -> serde_yaml::Value {
-        if let serde_yaml::Value::Tagged(tagged) = value {
-            if tagged.tag == "!Ref" {
-                if let Some(ref_name) = tagged.value.as_str() {
-                    if let Some(param) = self.parameters.as_ref().and_then(|p| p.get(ref_name)) {
-                        if let Some(default) = &param.default {
-                            return default.clone();
+    fn resolve_value_full(
+        &self,
+        value: &serde_yaml::Value,
+        conditions: &HashMap<String, bool>,
+        depth: usize,
+    ) -> serde_yaml::Value {
+        if depth > MAX_INTRINSIC_DEPTH {
+            return value.clone();
+        }
+
+        if let Some((intrinsic, inner)) = extract_intrinsic(value) {
+            match intrinsic.as_str() {
+                "Ref" => {
+                    if let Some(ref_name) = inner.as_str() {
+                        if let Some(param) = self.parameters.as_ref().and_then(|p| p.get(ref_name))
+                        {
+                            if let Some(default) = &param.default {
+                                return default.clone();
+                            }
+                        }
+                    }
+                    return value.clone();
+                }
+                "Fn::FindInMap" => {
+                    if let Some(seq) = inner.as_sequence() {
+                        if seq.len() >= 3 {
+                            let map_name_val =
+                                self.resolve_value_full(&seq[0], conditions, depth + 1);
+                            let top_key_val =
+                                self.resolve_value_full(&seq[1], conditions, depth + 1);
+                            let second_key_val =
+                                self.resolve_value_full(&seq[2], conditions, depth + 1);
+
+                            if let (Some(map_name), Some(top_key), Some(second_key)) = (
+                                value_as_string(&map_name_val),
+                                value_as_string(&top_key_val),
+                                value_as_string(&second_key_val),
+                            ) {
+                                if let Some(found) = self
+                                    .mappings
+                                    .as_ref()
+                                    .and_then(|m| m.get(&map_name))
+                                    .and_then(|map| map.get_value(&top_key, &second_key))
+                                {
+                                    return self.resolve_value_full(&found, conditions, depth + 1);
+                                }
+                                if let Some(default_val) =
+                                    seq.get(3).and_then(|opt| opt.get("DefaultValue"))
+                                {
+                                    return self.resolve_value_full(
+                                        default_val,
+                                        conditions,
+                                        depth + 1,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    return value.clone();
+                }
+                "Fn::If" => {
+                    if let Some(seq) = inner.as_sequence() {
+                        if seq.len() == 3 {
+                            if let Some(cond_name) = seq[0].as_str() {
+                                if let Some(&cond_result) = conditions.get(cond_name) {
+                                    let chosen = if cond_result { &seq[1] } else { &seq[2] };
+                                    return self.resolve_value_full(chosen, conditions, depth + 1);
+                                }
+                            }
+                        }
+                    }
+                    return value.clone();
+                }
+                _ => {
+                    // For other intrinsics (e.g., Fn::Sub, Fn::Join), resolve nested values inside them
+                    let resolved_inner = self.resolve_value_full(inner, conditions, depth + 1);
+                    return match value {
+                        serde_yaml::Value::Tagged(tagged) => {
+                            serde_yaml::Value::Tagged(Box::new(serde_yaml::value::TaggedValue {
+                                tag: tagged.tag.clone(),
+                                value: resolved_inner,
+                            }))
+                        }
+                        serde_yaml::Value::Mapping(_) => {
+                            let mut m = serde_yaml::Mapping::new();
+                            m.insert(
+                                serde_yaml::Value::String(intrinsic.to_string()),
+                                resolved_inner,
+                            );
+                            serde_yaml::Value::Mapping(m)
+                        }
+                        _ => value.clone(),
+                    };
+                }
+            }
+        }
+
+        match value {
+            serde_yaml::Value::Mapping(map) => {
+                let mut new_map = serde_yaml::Mapping::with_capacity(map.len());
+                for (k, v) in map {
+                    let resolved_v = self.resolve_value_full(v, conditions, depth + 1);
+                    if !is_aws_no_value(&resolved_v) {
+                        new_map.insert(k.clone(), resolved_v);
+                    }
+                }
+                serde_yaml::Value::Mapping(new_map)
+            }
+            serde_yaml::Value::Sequence(seq) => {
+                let mut new_seq = Vec::with_capacity(seq.len());
+                for item in seq {
+                    let resolved_item = self.resolve_value_full(item, conditions, depth + 1);
+                    if !is_aws_no_value(&resolved_item) {
+                        new_seq.push(resolved_item);
+                    }
+                }
+                serde_yaml::Value::Sequence(new_seq)
+            }
+            _ => value.clone(),
+        }
+    }
+}
+
+/// Extracts CloudFormation intrinsic function name and argument from either
+/// short YAML tag syntax (`!Ref`, `!FindInMap`, `!If`, etc.) or
+/// long mapping syntax (`{"Ref": ...}`, `{"Fn::FindInMap": ...}`, `{"Fn::If": ...}`).
+pub(crate) fn extract_intrinsic(value: &serde_yaml::Value) -> Option<(String, &serde_yaml::Value)> {
+    match value {
+        serde_yaml::Value::Tagged(tagged) => {
+            let raw_tag = tagged.tag.to_string();
+            let normalized = match raw_tag.as_str() {
+                "Ref" | "!Ref" => "Ref",
+                "Condition" | "!Condition" => "Condition",
+                "FindInMap" | "!FindInMap" => "Fn::FindInMap",
+                "If" | "!If" => "Fn::If",
+                "Equals" | "!Equals" => "Fn::Equals",
+                "Not" | "!Not" => "Fn::Not",
+                "And" | "!And" => "Fn::And",
+                "Or" | "!Or" => "Fn::Or",
+                "Sub" | "!Sub" => "Fn::Sub",
+                "Join" | "!Join" => "Fn::Join",
+                "GetAtt" | "!GetAtt" => "Fn::GetAtt",
+                "Select" | "!Select" => "Fn::Select",
+                "Split" | "!Split" => "Fn::Split",
+                "Base64" | "!Base64" => "Fn::Base64",
+                "ImportValue" | "!ImportValue" => "Fn::ImportValue",
+                "GetAZs" | "!GetAZs" => "Fn::GetAZs",
+                "Cidr" | "!Cidr" => "Fn::Cidr",
+                "Transform" | "!Transform" => "Fn::Transform",
+                other => other.strip_prefix('!').unwrap_or(other),
+            };
+            Some((normalized.to_string(), &tagged.value))
+        }
+        serde_yaml::Value::Mapping(map) if map.len() == 1 => {
+            let (k, v) = map.iter().next()?;
+            let key_str = k.as_str()?;
+            if key_str == "Ref" || key_str == "Condition" || key_str.starts_with("Fn::") {
+                Some((key_str.to_string(), v))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_aws_no_value(value: &serde_yaml::Value) -> bool {
+    matches!(
+        extract_intrinsic(value),
+        Some((ref k, inner)) if k == "Ref" && inner.as_str() == Some("AWS::NoValue")
+    )
+}
+
+fn values_equal_cfn(left: &serde_yaml::Value, right: &serde_yaml::Value) -> bool {
+    if left == right {
+        return true;
+    }
+    if let (Some(ls), Some(rs)) = (value_as_string(left), value_as_string(right)) {
+        return ls == rs;
+    }
+    false
+}
+
+pub(crate) fn value_as_string(value: &serde_yaml::Value) -> Option<String> {
+    match value {
+        serde_yaml::Value::String(s) => Some(s.clone()),
+        serde_yaml::Value::Number(n) => Some(n.to_string()),
+        serde_yaml::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+pub(crate) fn value_as_u64(value: &serde_yaml::Value) -> Option<u64> {
+    match value {
+        serde_yaml::Value::Number(n) => n.as_u64(),
+        serde_yaml::Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn value_as_f64(value: &serde_yaml::Value) -> Option<f64> {
+    match value {
+        serde_yaml::Value::Number(n) => n.as_f64(),
+        serde_yaml::Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn value_as_bool(value: &serde_yaml::Value) -> Option<bool> {
+    match value {
+        serde_yaml::Value::Bool(b) => Some(*b),
+        serde_yaml::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Some(true),
+            "false" | "0" | "no" => Some(false),
+            _ => None,
+        },
+        serde_yaml::Value::Number(n) => match n.as_u64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Collects literal text fragments and referenced logical IDs from strings,
+/// `!Ref`/`Ref`, `!Sub`/`Fn::Sub`, `!Join`/`Fn::Join`, and `!GetAtt`/`Fn::GetAtt`.
+pub(crate) fn collect_text_and_refs(
+    value: &serde_yaml::Value,
+    texts: &mut Vec<String>,
+    refs: &mut Vec<String>,
+) {
+    if let Some((intrinsic, inner)) = extract_intrinsic(value) {
+        match intrinsic.as_str() {
+            "Ref" => {
+                if let Some(s) = inner.as_str() {
+                    refs.push(s.to_string());
+                }
+            }
+            "Fn::GetAtt" => match inner {
+                serde_yaml::Value::String(s) => {
+                    if let Some((res, _)) = s.split_once('.') {
+                        refs.push(res.to_string());
+                    }
+                    texts.push(s.clone());
+                }
+                serde_yaml::Value::Sequence(seq) => {
+                    if let Some(res) = seq.first().and_then(|v| v.as_str()) {
+                        refs.push(res.to_string());
+                    }
+                }
+                _ => {}
+            },
+            "Fn::Sub" => match inner {
+                serde_yaml::Value::String(s) => {
+                    texts.push(s.clone());
+                    extract_sub_vars(s, refs);
+                }
+                serde_yaml::Value::Sequence(seq) => {
+                    if let Some(s) = seq.first().and_then(|v| v.as_str()) {
+                        texts.push(s.to_string());
+                        extract_sub_vars(s, refs);
+                    }
+                    if let Some(vars_map) = seq.get(1).and_then(|v| v.as_mapping()) {
+                        for (_, v) in vars_map {
+                            collect_text_and_refs(v, texts, refs);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            "Fn::Join" => {
+                if let Some(seq) = inner.as_sequence() {
+                    let delim = seq.first().and_then(|v| v.as_str()).unwrap_or("");
+                    if let Some(parts) = seq.get(1).and_then(|v| v.as_sequence()) {
+                        let mut joined = String::new();
+                        for (idx, part) in parts.iter().enumerate() {
+                            if idx > 0 {
+                                joined.push_str(delim);
+                            }
+                            if let Some(s) = value_as_string(part) {
+                                joined.push_str(&s);
+                            } else {
+                                collect_text_and_refs(part, texts, refs);
+                            }
+                        }
+                        if !joined.is_empty() {
+                            texts.push(joined);
                         }
                     }
                 }
             }
+            _ => {
+                collect_text_and_refs(inner, texts, refs);
+            }
         }
-        value.clone()
+        return;
     }
+
+    match value {
+        serde_yaml::Value::String(s) => texts.push(s.clone()),
+        serde_yaml::Value::Sequence(seq) => {
+            for item in seq {
+                collect_text_and_refs(item, texts, refs);
+            }
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for v in map.values() {
+                collect_text_and_refs(v, texts, refs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_sub_vars(template: &str, refs: &mut Vec<String>) {
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find('}') {
+            let var = &after[..end];
+            if !var.starts_with('!') {
+                // Handle ${LogicalId} and ${LogicalId.Attr}
+                let logical_id = var.split('.').next().unwrap_or(var);
+                if !logical_id.is_empty() {
+                    refs.push(logical_id.to_string());
+                }
+            }
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+}
+
+pub(crate) fn extract_metadata_suppressions(metadata: &serde_yaml::Value) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let Some(map) = metadata.as_mapping() else {
+        return out;
+    };
+
+    // Form 1: Metadata: { ccs: { ignore: [...] } }
+    if let Some(ccs_val) = map.get(serde_yaml::Value::String("ccs".to_string())) {
+        if let Some(ignore_val) = ccs_val.get("ignore") {
+            collect_suppression_values(ignore_val, &mut out);
+        }
+    }
+
+    // Form 2: Metadata: { "ccs:ignore": [...] }
+    if let Some(ignore_val) = map.get(serde_yaml::Value::String("ccs:ignore".to_string())) {
+        collect_suppression_values(ignore_val, &mut out);
+    }
+
+    out
+}
+
+fn collect_suppression_values(value: &serde_yaml::Value, out: &mut HashSet<String>) {
+    match value {
+        serde_yaml::Value::String(s) => {
+            for part in s.split(|c: char| c == ',' || c.is_whitespace()) {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    out.insert(normalize_rule_code(trimmed));
+                }
+            }
+        }
+        serde_yaml::Value::Sequence(seq) => {
+            for item in seq {
+                match item {
+                    serde_yaml::Value::String(s) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            out.insert(normalize_rule_code(trimmed));
+                        }
+                    }
+                    serde_yaml::Value::Mapping(m) => {
+                        let id_val = m
+                            .get(serde_yaml::Value::String("id".to_string()))
+                            .or_else(|| m.get(serde_yaml::Value::String("Id".to_string())))
+                            .or_else(|| m.get(serde_yaml::Value::String("rule".to_string())))
+                            .or_else(|| m.get(serde_yaml::Value::String("code".to_string())));
+                        if let Some(s) = id_val.and_then(|v| v.as_str()) {
+                            out.insert(normalize_rule_code(s));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn deserialize_optional_string_lossy<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_yaml::Value>::deserialize(deserializer)?;
+    Ok(val.and_then(|v| match v {
+        serde_yaml::Value::Null => None,
+        serde_yaml::Value::String(s) => Some(s),
+        serde_yaml::Value::Number(n) => Some(n.to_string()),
+        serde_yaml::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Parameter {
-    #[serde(rename = "Type")]
-    type_: String,
-    #[serde(rename = "Default")]
-    default: Option<serde_yaml::Value>,
-    #[serde(rename = "Description")]
-    description: Option<String>,
+    #[serde(rename = "Type", default)]
+    pub type_: Option<String>,
+    #[serde(rename = "Default", default)]
+    pub default: Option<serde_yaml::Value>,
+    #[serde(
+        rename = "Description",
+        default,
+        deserialize_with = "deserialize_optional_string_lossy"
+    )]
+    pub description: Option<String>,
     #[serde(flatten)]
-    other: HashMap<String, serde_yaml::Value>, // Extra fields can be captured here
+    pub other: HashMap<String, serde_yaml::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Mapping {
-    #[serde(flatten)]
-    map: HashMap<String, HashMap<String, serde_yaml::Value>>,
-}
+pub struct Mapping(pub serde_yaml::Value);
 
 impl Mapping {
-    fn get_value(&self, key1: &str, key2: &str) -> Option<serde_yaml::Value> {
-        self.map.get(key1).and_then(|v| v.get(key2).cloned())
+    pub fn get_value(&self, key1: &str, key2: &str) -> Option<serde_yaml::Value> {
+        let top = mapping_get_lossy(&self.0, key1)?;
+        mapping_get_lossy(top, key2).cloned()
     }
+}
+
+fn mapping_get_lossy<'a>(
+    val: &'a serde_yaml::Value,
+    target: &str,
+) -> Option<&'a serde_yaml::Value> {
+    let map = val.as_mapping()?;
+    if let Some(v) = map.get(serde_yaml::Value::String(target.to_string())) {
+        return Some(v);
+    }
+    for (k, v) in map {
+        if let Some(ks) = value_as_string(k) {
+            if ks == target {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Output {
-    #[serde(rename = "Description")]
-    description: String,
-    #[serde(rename = "Value")]
-    value: String,
-    #[serde(rename = "Export")]
-    export: Option<HashMap<String, String>>,
+    #[serde(
+        rename = "Description",
+        default,
+        deserialize_with = "deserialize_optional_string_lossy"
+    )]
+    pub description: Option<String>,
+    #[serde(rename = "Value", default)]
+    pub value: Option<serde_yaml::Value>,
+    #[serde(rename = "Export", default)]
+    pub export: Option<serde_yaml::Value>,
+    #[serde(rename = "Condition", default)]
+    pub condition: Option<String>,
+    #[serde(flatten)]
+    pub other: HashMap<String, serde_yaml::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Globals {
-    #[serde(rename = "Function")]
+    #[serde(rename = "Function", default)]
     pub function: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "Api")]
+    #[serde(rename = "Api", default)]
     pub api: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "HttpApi")]
+    #[serde(rename = "HttpApi", default)]
     pub http_api: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "StateMachine")]
+    #[serde(rename = "StateMachine", default)]
     pub state_machine: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "SimpleTable")]
+    #[serde(rename = "SimpleTable", default)]
     pub simple_table: Option<HashMap<String, serde_yaml::Value>>,
+    #[serde(flatten)]
+    pub other: HashMap<String, serde_yaml::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -334,18 +791,31 @@ pub struct Resource {
     #[serde(rename = "Type")]
     pub type_: AWSResourceType,
     #[serde(rename = "Properties")]
-    pub properties: Option<HashMap<String, serde_yaml::Value>>, // Properties vary by resource type
+    pub properties: Option<HashMap<String, serde_yaml::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cdk_path: Option<String>,
     #[serde(flatten)]
-    pub other: HashMap<String, serde_yaml::Value>, // Capture additional resource attributes if needed
+    pub other: HashMap<String, serde_yaml::Value>,
+}
+
+impl Resource {
+    pub fn metadata_suppressions(&self) -> HashSet<String> {
+        self.other
+            .get("Metadata")
+            .map(extract_metadata_suppressions)
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub enum AWSResourceType {
     LambdaFunction,
     LambdaServerlessFunction,
+    LambdaEventInvokeConfig,
     EC2VPCEndpoint,
     ApplicationAutoScalingScalableTarget,
     CloudWatch,
+    CustomLogRetention,
     Unknown(String),
 }
 
@@ -358,11 +828,13 @@ impl<'de> Deserialize<'de> for AWSResourceType {
         let resource_type = match cfn_type.to_uppercase().as_str() {
             "AWS::LAMBDA::FUNCTION" => Self::LambdaFunction,
             "AWS::SERVERLESS::FUNCTION" => Self::LambdaServerlessFunction,
+            "AWS::LAMBDA::EVENTINVOKECONFIG" => Self::LambdaEventInvokeConfig,
             "AWS::EC2::VPCENDPOINT" => Self::EC2VPCEndpoint,
             "AWS::APPLICATIONAUTOSCALING::SCALABLETARGET" => {
                 Self::ApplicationAutoScalingScalableTarget
             }
             "AWS::LOGS::LOGGROUP" => Self::CloudWatch,
+            "CUSTOM::LOGRETENTION" => Self::CustomLogRetention,
             _ => Self::Unknown(cfn_type),
         };
         Ok(resource_type)
@@ -374,72 +846,138 @@ impl<'de> Deserialize<'de> for Resource {
     where
         D: serde::Deserializer<'de>,
     {
-        // Deserialize into an intermediate representation to extract the type first
         let mut map = IndexMap::<String, serde_yaml::Value>::deserialize(deserializer)?;
 
-        // Extract the `Type` field and deserialize it into `ResourceType`
-        let resource_type_str = map
+        let resource_type_val = map
             .shift_remove("Type")
             .ok_or_else(|| serde::de::Error::missing_field("Type"))?;
         let resource_type: AWSResourceType =
-            serde_yaml::from_value(resource_type_str).map_err(serde::de::Error::custom)?;
+            serde_yaml::from_value(resource_type_val).map_err(serde::de::Error::custom)?;
 
-        // Extract `Properties` if present
         let properties = map
             .shift_remove("Properties")
             .and_then(|v| v.as_mapping().cloned())
             .map(|mapping| {
                 mapping
-                    .iter()
-                    .map(|(k, v)| (k.as_str().unwrap().to_string(), v.clone()))
+                    .into_iter()
+                    .filter_map(|(k, v)| value_as_string(&k).map(|ks| (ks, v)))
                     .collect::<HashMap<String, serde_yaml::Value>>()
             });
 
-        // Construct the Resource with the remaining fields in `other`
+        let cdk_path = map
+            .get("Metadata")
+            .and_then(|m| m.as_mapping())
+            .and_then(|m| m.get(serde_yaml::Value::String("aws:cdk:path".to_string())))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
         Ok(Resource {
             type_: resource_type,
             properties,
+            cdk_path,
             other: map.into_iter().collect(),
         })
     }
 }
+
 pub(crate) fn parse_cloudformation(
     file_path: &str,
 ) -> Result<CloudFormation, Box<dyn std::error::Error>> {
     let data = fs::read_to_string(file_path)?;
-    let cloudformation: CloudFormation = serde_yaml::from_str(&data)?;
+    parse_cloudformation_str(&data, file_path)
+}
+
+pub(crate) fn parse_cloudformation_str(
+    data: &str,
+    file_path: &str,
+) -> Result<CloudFormation, Box<dyn std::error::Error>> {
+    let trimmed = data.trim_start();
+    let is_json = file_path.ends_with(".json") || trimmed.starts_with('{');
+
+    if is_json {
+        match serde_json::from_str::<CloudFormation>(data) {
+            Ok(cfn) => return Ok(cfn),
+            Err(json_err) => {
+                if file_path.ends_with(".json") {
+                    return Err(format!(
+                        "Failed to parse JSON template '{}': {}",
+                        file_path, json_err
+                    )
+                    .into());
+                }
+                // Fallback to YAML if a non-.json file happened to start with `{`
+            }
+        }
+    }
+
+    let cloudformation: CloudFormation = serde_yaml::from_str(data)
+        .map_err(|e| format!("Failed to parse YAML template '{}': {}", file_path, e))?;
     Ok(cloudformation)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SamConfig {
-    #[serde(deserialize_with = "deserialize_version")]
+    #[serde(default, deserialize_with = "deserialize_version")]
     pub version: Option<String>,
     #[serde(flatten)]
     pub environments: HashMap<String, SamConfigSection>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 pub struct SamConfigSection {
+    #[serde(default)]
     pub deploy: Option<DeployParameters>,
+    #[serde(default)]
+    pub global: Option<DeployParameters>,
+    #[serde(flatten)]
+    pub other: HashMap<String, toml::Value>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 pub struct DeployParameters {
+    #[serde(default)]
     pub parameters: Option<DeployParameterValues>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 pub struct DeployParameterValues {
+    #[serde(default)]
     pub stack_name: Option<String>,
+    #[serde(default)]
     pub s3_bucket: Option<String>,
+    #[serde(default)]
     pub s3_prefix: Option<String>,
+    #[serde(default)]
     pub region: Option<String>,
+    #[serde(default)]
     pub confirm_changeset: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub capabilities: Option<String>,
-    #[serde(deserialize_with = "deserialize_parameter_overrides")]
+    #[serde(default, deserialize_with = "deserialize_parameter_overrides")]
     pub parameter_overrides: Option<HashMap<String, String>>,
+    #[serde(default)]
     pub image_repositories: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub other: HashMap<String, toml::Value>,
+}
+
+fn deserialize_string_or_vec<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<toml::Value>::deserialize(deserializer)?;
+    match value {
+        None => Ok(None),
+        Some(toml::Value::String(s)) => Ok(Some(s)),
+        Some(toml::Value::Array(arr)) => {
+            let parts: Vec<String> = arr
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+            Ok(Some(parts.join(" ")))
+        }
+        Some(_) => Ok(None),
+    }
 }
 
 fn deserialize_parameter_overrides<'de, D>(
@@ -448,24 +986,81 @@ fn deserialize_parameter_overrides<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let value: serde_yaml::Value = serde::Deserialize::deserialize(deserializer)?;
-    if let serde_yaml::Value::String(s) = value {
-        let map = s
-            .split_whitespace()
-            .filter_map(|pair| {
-                let mut split = pair.splitn(2, '=');
-                if let (Some(key), Some(value)) = (split.next(), split.next()) {
-                    Some((key.to_string(), value.to_string()))
-                } else {
-                    None
+    let value = Option::<toml::Value>::deserialize(deserializer)?;
+    match value {
+        None => Ok(None),
+        Some(toml::Value::String(s)) => Ok(Some(parse_parameter_overrides_str(&s))),
+        Some(toml::Value::Array(arr)) => {
+            let mut map = HashMap::new();
+            for item in arr {
+                if let Some(pair) = item.as_str() {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        map.insert(k.trim().to_string(), strip_surrounding_quotes(v.trim()));
+                    }
                 }
-            })
-            .collect::<HashMap<String, String>>();
-        Ok(Some(map))
+            }
+            Ok(Some(map))
+        }
+        Some(_) => Err(serde::de::Error::custom(
+            "invalid type for parameter_overrides (expected string or array)",
+        )),
+    }
+}
+
+fn parse_parameter_overrides_str(input: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in input.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes == Some('"') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = in_quotes {
+            if ch == q {
+                in_quotes = None;
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quotes = Some(ch);
+        } else if ch.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+
+    for token in tokens {
+        if let Some((key, val)) = token.split_once('=') {
+            map.insert(key.trim().to_string(), strip_surrounding_quotes(val.trim()));
+        }
+    }
+    map
+}
+
+fn strip_surrounding_quotes(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].to_string()
     } else {
-        Err(serde::de::Error::custom(
-            "invalid type for parameter_overrides",
-        ))
+        trimmed.to_string()
     }
 }
 
@@ -473,22 +1068,25 @@ fn deserialize_version<'de, D>(deserializer: D) -> Result<Option<String>, D::Err
 where
     D: serde::Deserializer<'de>,
 {
-    let value: serde_yaml::Value = serde::Deserialize::deserialize(deserializer)?;
+    let value = Option::<toml::Value>::deserialize(deserializer)?;
     match value {
-        serde_yaml::Value::String(s) => Ok(Some(s)),
-        serde_yaml::Value::Number(n) => Ok(Some(n.to_string())),
-        _ => Err(serde::de::Error::custom("invalid type for version")),
+        None => Ok(None),
+        Some(toml::Value::String(s)) => Ok(Some(s)),
+        Some(toml::Value::Float(f)) => Ok(Some(f.to_string())),
+        Some(toml::Value::Integer(i)) => Ok(Some(i.to_string())),
+        Some(_) => Err(serde::de::Error::custom("invalid type for version")),
     }
 }
 
 pub(crate) fn parse_samconfig(file_path: &str) -> Result<SamConfig, Box<dyn std::error::Error>> {
     let data = fs::read_to_string(file_path)?;
-    let samconfig: SamConfig = toml::from_str(&data)?;
+    let samconfig: SamConfig = toml::from_str(&data)
+        .map_err(|e| format!("Failed to parse samconfig '{}': {}", file_path, e))?;
     Ok(samconfig)
 }
 
+#[cfg(test)]
 mod test {
-    #[allow(unused_imports)]
     use super::*;
 
     #[test]
@@ -553,6 +1151,11 @@ mod test {
         let log_level = function_environment_variables.get("LOG_LEVEL").unwrap();
         // Defined in the resource properties won't be replaced with Globals
         assert_eq!(log_level, &serde_yaml::Value::String("ERROR".to_string()));
+        let database_env = function_environment_variables.get("DATABASE_NAME").unwrap();
+        assert_eq!(
+            database_env,
+            &serde_yaml::Value::String("my-database".to_string())
+        );
         let powertools_logger_sample_rate = function_environment_variables
             .get("POWERTOOLS_LOGGER_SAMPLE_RATE")
             .unwrap();
@@ -610,6 +1213,80 @@ mod test {
                 ("ApiKey".to_string(), "my-api-key".to_string()),
                 ("Environment".to_string(), "default".to_string())
             ]))
+        );
+    }
+
+    #[test]
+    fn test_parse_cdk_json_and_intrinsics() {
+        let json = r#"{
+            "Parameters": {
+                "Env": { "Type": "String", "Default": "prod" },
+                "RetentionParam": { "Type": "Number", "Default": 7 }
+            },
+            "Mappings": {
+                "ArchMap": {
+                    "prod": { "Arch": "arm64" },
+                    "dev": { "Arch": "x86_64" }
+                }
+            },
+            "Conditions": {
+                "IsProd": { "Fn::Equals": [{ "Ref": "Env" }, "prod"] }
+            },
+            "Resources": {
+                "MyHandlerA1B2C3D4": {
+                    "Type": "AWS::Lambda::Function",
+                    "Metadata": {
+                        "aws:cdk:path": "ApiStack/MyHandler/Resource"
+                    },
+                    "Properties": {
+                        "Handler": "index.handler",
+                        "Architectures": [{ "Fn::FindInMap": ["ArchMap", { "Ref": "Env" }, "Arch"] }],
+                        "OptionalProp": { "Fn::If": ["IsProd", "enabled", { "Ref": "AWS::NoValue" }] }
+                    }
+                },
+                "MyLogGroupB2C3": {
+                    "Type": "AWS::Logs::LogGroup",
+                    "Properties": {
+                        "RetentionInDays": { "Fn::If": ["IsProd", { "Ref": "RetentionParam" }, 90] }
+                    }
+                }
+            },
+            "Outputs": {
+                "HandlerArn": {
+                    "Value": { "Fn::GetAtt": ["MyHandlerA1B2C3D4", "Arn"] },
+                    "Export": { "Name": { "Fn::Sub": "${AWS::StackName}-Arn" } }
+                }
+            }
+        }"#;
+
+        let mut cfn = parse_cloudformation_str(json, "ApiStack.template.json").unwrap();
+        cfn.resolve_parameters(None, "default");
+        cfn.apply_conditions();
+
+        let resources = cfn.resources.as_ref().unwrap();
+        let handler = resources.get("MyHandlerA1B2C3D4").unwrap();
+        assert_eq!(
+            handler.cdk_path.as_deref(),
+            Some("ApiStack/MyHandler/Resource")
+        );
+        let props = handler.properties.as_ref().unwrap();
+        assert_eq!(
+            props.get("Architectures"),
+            Some(&serde_yaml::Value::from(vec!["arm64"]))
+        );
+        assert_eq!(
+            props.get("OptionalProp"),
+            Some(&serde_yaml::Value::String("enabled".to_string()))
+        );
+
+        let lg = resources.get("MyLogGroupB2C3").unwrap();
+        assert_eq!(
+            lg.properties
+                .as_ref()
+                .unwrap()
+                .get("RetentionInDays")
+                .and_then(value_as_u64),
+            Some(7)
         );
     }
 }

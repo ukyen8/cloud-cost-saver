@@ -1,7 +1,8 @@
 use crate::error_reporter::ErrorReporter;
-use crate::parsers::cfn::{AWSResourceType, CloudFormation};
+use crate::parsers::cfn::{value_as_u64, AWSResourceType, CloudFormation};
 use crate::parsers::config::{RuleConfig, RuleType};
 use crate::parsers::LineMarker;
+use crate::rules::report_violation;
 use crate::rules::violations::CloudWatchViolation;
 
 pub fn check_cloudwatch_log_group_retention<L: LineMarker>(
@@ -14,45 +15,52 @@ pub fn check_cloudwatch_log_group_retention<L: LineMarker>(
     if let Some(resources) = &cloudformation.resources {
         for (key, resource) in resources {
             if let AWSResourceType::CloudWatch = &resource.type_ {
-                if let Some(properties) = &resource.properties {
-                    if let Some(retention) = properties.get("RetentionInDays") {
-                        if !rule_config.enabled(RuleType::CW_001, environment) {
-                            continue;
-                        }
-                        if let Some(log_retention_days) =
-                            rule_config.get_rule(RuleType::CW_001, environment)
+                let retention = resource
+                    .properties
+                    .as_ref()
+                    .and_then(|props| props.get("RetentionInDays"));
+
+                if let Some(retention) = retention {
+                    if !rule_config.enabled(RuleType::CW_001, environment) {
+                        continue;
+                    }
+                    if let Some(log_retention_days) =
+                        rule_config.get_rule(RuleType::CW_001, environment)
+                    {
+                        if let Some(threshold) =
+                            log_retention_days.config_detail.get_threshold_int()
                         {
-                            if let Some(threshold) =
-                                log_retention_days.config_detail.get_threshold_int()
-                            {
-                                // Check if the retention period is longer than the threshold
-                                if retention.as_u64().is_none_or(|v| v > threshold) {
-                                    error_reporter.add_error(
+                            if let Some(days) = value_as_u64(retention) {
+                                if days > threshold {
+                                    report_violation(
+                                        cloudformation,
+                                        error_reporter,
+                                        line_marker,
                                         Box::new(CloudWatchViolation::LogRetentionTooLong),
                                         key,
-                                        line_marker
-                                            .get_resource_span(vec![
-                                                key,
-                                                "Properties",
-                                                "RetentionInDays",
-                                            ])
-                                            .copied(),
+                                        &[key, "Properties", "RetentionInDays"],
                                     );
                                 }
                             }
                         }
-                    } else {
-                        if !rule_config.enabled(RuleType::CW_002, environment) {
-                            continue;
-                        }
-                        error_reporter.add_error(
-                            Box::new(CloudWatchViolation::NoLogRetention),
-                            key,
-                            line_marker
-                                .get_resource_span(vec![key, "Properties"])
-                                .copied(),
-                        );
                     }
+                } else {
+                    if !rule_config.enabled(RuleType::CW_002, environment) {
+                        continue;
+                    }
+                    let path: &[&str] = if resource.properties.is_some() {
+                        &[key, "Properties"]
+                    } else {
+                        &[key]
+                    };
+                    report_violation(
+                        cloudformation,
+                        error_reporter,
+                        line_marker,
+                        Box::new(CloudWatchViolation::NoLogRetention),
+                        key,
+                        path,
+                    );
                 }
             }
         }
@@ -67,26 +75,39 @@ pub fn check_cloudwatch_log_group_class<L: LineMarker>(
     if let Some(resources) = &cloudformation.resources {
         for (key, resource) in resources {
             if let AWSResourceType::CloudWatch = &resource.type_ {
-                if let Some(properties) = &resource.properties {
-                    if let Some(log_group_class) = properties.get("LogGroupClass") {
-                        if log_group_class.as_str() == Some("STANDARD") {
-                            error_reporter.add_error(
-                                Box::new(CloudWatchViolation::InfrequentAccessLogGroupClass),
-                                key,
-                                line_marker
-                                    .get_resource_span(vec![key, "Properties", "LogGroupClass"])
-                                    .copied(),
-                            );
-                        }
-                    } else {
-                        error_reporter.add_error(
+                let log_group_class = resource
+                    .properties
+                    .as_ref()
+                    .and_then(|props| props.get("LogGroupClass"));
+
+                if let Some(log_group_class) = log_group_class {
+                    if log_group_class
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("STANDARD"))
+                    {
+                        report_violation(
+                            cloudformation,
+                            error_reporter,
+                            line_marker,
                             Box::new(CloudWatchViolation::InfrequentAccessLogGroupClass),
                             key,
-                            line_marker
-                                .get_resource_span(vec![key, "Properties"])
-                                .copied(),
+                            &[key, "Properties", "LogGroupClass"],
                         );
                     }
+                } else {
+                    let path: &[&str] = if resource.properties.is_some() {
+                        &[key, "Properties"]
+                    } else {
+                        &[key]
+                    };
+                    report_violation(
+                        cloudformation,
+                        error_reporter,
+                        line_marker,
+                        Box::new(CloudWatchViolation::InfrequentAccessLogGroupClass),
+                        key,
+                        path,
+                    );
                 }
             }
         }

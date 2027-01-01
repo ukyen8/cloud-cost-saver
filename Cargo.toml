@@ -1,6 +1,6 @@
 [package]
 name = "ccs"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
 
 [dependencies]
@@ -13,10 +13,10 @@ strum_macros = "0.26.4"
 indexmap = { version = "2.7.0", features = ["serde"] }
 toml = "0.8.19"
 regex = "1.5.4"
-dialoguer = "0.11"
 serde_json = "1.0"
 askama = "0.14.0"
 chrono = "0.4.42"
 
 [dev-dependencies]
 rstest = "0.23.0"
+tempfile = "3.23.0"

@@ -1,14 +1,14 @@
 mod checker;
+mod error_reporter;
+mod parsers;
+mod rules;
 
 use std::process::ExitCode;
 
 use crate::checker::Checker;
-use crate::parsers::config::{Config, RuleConfig};
-mod error_reporter;
-mod parsers;
-mod rules;
 use crate::parsers::cfn::{parse_cloudformation, parse_samconfig};
-use clap::{Parser, Subcommand};
+use crate::parsers::config::{Config, Preset, RuleConfig, RuleType};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -19,22 +19,46 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Scan CloudFormation, AWS SAM, or synthesized AWS CDK (`cdk.out/`) templates
     Scan(ScanArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+    Html,
 }
 
 #[derive(clap::Args, Debug, Clone)]
 struct ScanArgs {
+    /// Path to a CloudFormation/SAM/CDK template file (YAML or JSON) or directory (e.g., cdk.out/)
     #[arg(short, long)]
     template: String,
 
+    /// Fallback environment name when no samconfig.toml is provided
     #[arg(short, long, default_value = "default")]
     environment: String,
 
+    /// Path to samconfig.toml for multi-environment parameter overrides
     #[arg(short, long)]
     samconfig: Option<String>,
 
-    #[arg(long, default_value = "text")]
-    format: String,
+    /// Output format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+
+    /// Rule preset to evaluate
+    #[arg(long, value_enum, default_value_t = Preset::Recommended)]
+    preset: Preset,
+
+    /// Rule IDs to ignore (comma-separated or repeated, e.g., --ignore LAMBDA-002,CW-003)
+    #[arg(long, value_delimiter = ',')]
+    ignore: Vec<RuleType>,
+
+    /// Report-only mode: always exit with code 0 even if violations are found
+    #[arg(long)]
+    no_fail: bool,
 }
 
 fn main() -> ExitCode {
@@ -46,63 +70,96 @@ fn main() -> ExitCode {
 }
 
 fn run_scan(args: ScanArgs) -> ExitCode {
-    let template_file = args.template;
+    let template_files = match parsers::discover_templates(&args.template) {
+        Ok(files) => files,
+        Err(err) => {
+            eprintln!("Error: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
 
-    // Default to Strict preset (all rules enabled)
     let mut rule_config = RuleConfig::default();
-    rule_config.apply_preset(crate::parsers::config::Preset::Strict);
+    rule_config.apply_preset(args.preset);
+    for rule in &args.ignore {
+        rule_config.disable_rule(*rule);
+    }
     let config = Config {
         cloudformation: rule_config,
     };
 
-    let mut error_reporter = error_reporter::ErrorReporter::new(&template_file);
-    let line_marker =
-        parsers::get_yaml_line_marker(&template_file).expect("Failed to get YAML line marker");
-
-    // Determine environments
-    let samconfig_obj = args
-        .samconfig
-        .as_ref()
-        .map(|path| parse_samconfig(path).expect("Failed to parse samconfig"));
+    let samconfig_obj = match args.samconfig.as_ref() {
+        Some(path) => match parse_samconfig(path) {
+            Ok(sc) => Some(sc),
+            Err(err) => {
+                eprintln!("Error: {}", err);
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
 
     let environments: Vec<String> = if let Some(ref sc) = samconfig_obj {
-        // Collect all environment names from samconfig
         let mut envs: Vec<String> = sc.environments.keys().cloned().collect();
-        // Sort for consistent execution order
         envs.sort();
-        envs
+        if envs.is_empty() {
+            vec![args.environment.clone()]
+        } else {
+            envs
+        }
     } else {
-        // Fallback to single environment from args
         vec![args.environment.clone()]
     };
 
-    for env in environments {
-        error_reporter.set_current_environment(&env);
+    let first_file = template_files[0].to_string_lossy().to_string();
+    let mut error_reporter = error_reporter::ErrorReporter::new(&first_file);
 
-        let mut parsed_cfn =
-            parse_cloudformation(&template_file).expect("Failed to parse CloudFormation template");
+    for env in &environments {
+        error_reporter.set_current_environment(env);
 
-        parsed_cfn.resolve_parameters(samconfig_obj.as_ref(), &env);
-        parsed_cfn.apply_conditions();
+        for template_path in &template_files {
+            let path_str = template_path.to_string_lossy().to_string();
+            error_reporter.set_current_file(&path_str);
 
-        let mut checker = Checker::new(
-            &config,
-            &mut error_reporter,
-            &parsed_cfn,
-            &line_marker,
-            &env,
-        );
-        checker.run_checks();
+            let line_marker = match parsers::get_yaml_line_marker(&path_str) {
+                Ok(lm) => lm,
+                Err(err) => {
+                    eprintln!("Error reading template '{}': {}", path_str, err);
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            let mut parsed_cfn = match parse_cloudformation(&path_str) {
+                Ok(cfn) => cfn,
+                Err(err) => {
+                    eprintln!("Error: {}", err);
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            parsed_cfn.resolve_parameters(samconfig_obj.as_ref(), env);
+            parsed_cfn.apply_conditions();
+
+            let mut checker =
+                Checker::new(&config, &mut error_reporter, &parsed_cfn, &line_marker, env);
+            checker.run_checks();
+        }
     }
 
-    if error_reporter.has_errors() {
-        if args.format == "json" {
+    match args.format {
+        OutputFormat::Json => {
             println!("{}", error_reporter.render_json());
-        } else if args.format == "html" {
-            println!("{}", error_reporter.render_html());
-        } else {
-            eprintln!("{}", error_reporter.render_errors());
         }
+        OutputFormat::Html => {
+            println!("{}", error_reporter.render_html());
+        }
+        OutputFormat::Text => {
+            if error_reporter.has_errors() {
+                eprintln!("{}", error_reporter.render_errors());
+            }
+        }
+    }
+
+    if error_reporter.has_errors() && !args.no_fail {
         return ExitCode::FAILURE;
     }
 

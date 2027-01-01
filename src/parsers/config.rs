@@ -1,8 +1,10 @@
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashMap;
-
 use std::hash::Hash;
+use std::str::FromStr;
+use strum::{AsRefStr, IntoEnumIterator};
+use strum_macros::EnumIter;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub struct RuleTypeConfig {
@@ -120,17 +122,17 @@ impl RuleTypeConfigDetail {
     }
 
     pub fn get_threshold_float(&self) -> Option<f64> {
-        if let RuleTypeConfigDetail::Threshold {
-            threshold: ThresholdValue::Float(value),
-        } = self
-        {
-            return Some(*value);
+        if let RuleTypeConfigDetail::Threshold { threshold } = self {
+            return match threshold {
+                ThresholdValue::Float(value) => Some(*value),
+                ThresholdValue::Int(value) => Some(*value as f64),
+            };
         }
         None
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone, Copy, EnumIter, AsRefStr)]
 #[allow(non_camel_case_types)]
 pub enum RuleType {
     LAMBDA_001,
@@ -140,12 +142,26 @@ pub enum RuleType {
     LAMBDA_005,
     LAMBDA_006,
     LAMBDA_007,
-
     LAMBDA_008,
     LAMBDA_009,
     CW_001,
     CW_002,
     CW_003,
+}
+
+impl FromStr for RuleType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let normalized = s.trim().to_ascii_uppercase().replace('-', "_");
+        Self::iter()
+            .find(|rule| rule.as_ref() == normalized)
+            .ok_or_else(|| {
+                let valid: Vec<String> =
+                    Self::iter().map(|r| r.as_ref().replace('_', "-")).collect();
+                format!("Unknown rule ID '{}'. Valid IDs: {}", s, valid.join(", "))
+            })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
@@ -189,36 +205,67 @@ impl RuleConfig {
             .or_else(|| self.rules.get(&rule))
     }
 
+    pub fn disable_rule(&mut self, rule: RuleType) {
+        if let Some(r) = self.rules.get_mut(&rule) {
+            r.enabled = false;
+        }
+        for env_rules in self.environments.values_mut().flatten() {
+            if let Some(r) = env_rules.get_mut(&rule) {
+                r.enabled = false;
+            }
+        }
+    }
+
     pub fn apply_preset(&mut self, preset: Preset) {
         self.preset = Some(preset);
         let mut new_rules = HashMap::new();
 
-        // Helper to enable a rule simply
-        let enable = |enabled: bool| RuleTypeConfig {
+        let simple = |enabled: bool| RuleTypeConfig {
             enabled,
             config_detail: RuleTypeConfigDetail::Simple,
         };
 
         match preset {
             Preset::Minimal => {
-                // Critical only
-                new_rules.insert(RuleType::LAMBDA_001, enable(true)); // Log retention missing
+                new_rules.insert(RuleType::LAMBDA_001, simple(true));
+                new_rules.insert(RuleType::LAMBDA_002, simple(false));
+                new_rules.insert(
+                    RuleType::LAMBDA_003,
+                    RuleTypeConfig {
+                        enabled: false,
+                        config_detail: RuleTypeConfigDetail::Values { values: vec![] },
+                    },
+                );
                 new_rules.insert(
                     RuleType::LAMBDA_004,
                     RuleTypeConfig {
-                        // Async retries
                         enabled: true,
                         config_detail: RuleTypeConfigDetail::Threshold {
                             threshold: ThresholdValue::Int(0),
                         },
                     },
                 );
-                new_rules.insert(RuleType::LAMBDA_009, enable(true)); // Static concurrency
-                new_rules.insert(RuleType::CW_002, enable(true)); // No retention policy
-
-                // Explicitly disable others commonly on by default
-                new_rules.insert(RuleType::LAMBDA_006, enable(false));
-                new_rules.insert(RuleType::LAMBDA_008, enable(false));
+                new_rules.insert(
+                    RuleType::LAMBDA_005,
+                    RuleTypeConfig {
+                        enabled: false,
+                        config_detail: RuleTypeConfigDetail::Value {
+                            value: "INFO".to_string(),
+                        },
+                    },
+                );
+                new_rules.insert(RuleType::LAMBDA_006, simple(false));
+                new_rules.insert(
+                    RuleType::LAMBDA_007,
+                    RuleTypeConfig {
+                        enabled: false,
+                        config_detail: RuleTypeConfigDetail::Threshold {
+                            threshold: ThresholdValue::Float(0.1),
+                        },
+                    },
+                );
+                new_rules.insert(RuleType::LAMBDA_008, simple(false));
+                new_rules.insert(RuleType::LAMBDA_009, simple(true));
                 new_rules.insert(
                     RuleType::CW_001,
                     RuleTypeConfig {
@@ -228,10 +275,19 @@ impl RuleConfig {
                         },
                     },
                 );
+                new_rules.insert(RuleType::CW_002, simple(true));
+                new_rules.insert(RuleType::CW_003, simple(false));
             }
             Preset::Recommended => {
-                // Minimal + High Value rules (Default-ish)
-                new_rules.insert(RuleType::LAMBDA_001, enable(true));
+                new_rules.insert(RuleType::LAMBDA_001, simple(true));
+                new_rules.insert(RuleType::LAMBDA_002, simple(false));
+                new_rules.insert(
+                    RuleType::LAMBDA_003,
+                    RuleTypeConfig {
+                        enabled: false,
+                        config_detail: RuleTypeConfigDetail::Values { values: vec![] },
+                    },
+                );
                 new_rules.insert(
                     RuleType::LAMBDA_004,
                     RuleTypeConfig {
@@ -241,9 +297,27 @@ impl RuleConfig {
                         },
                     },
                 );
-                new_rules.insert(RuleType::LAMBDA_006, enable(true));
-                new_rules.insert(RuleType::LAMBDA_008, enable(true));
-                new_rules.insert(RuleType::LAMBDA_009, enable(true));
+                new_rules.insert(
+                    RuleType::LAMBDA_005,
+                    RuleTypeConfig {
+                        enabled: false,
+                        config_detail: RuleTypeConfigDetail::Value {
+                            value: "INFO".to_string(),
+                        },
+                    },
+                );
+                new_rules.insert(RuleType::LAMBDA_006, simple(true));
+                new_rules.insert(
+                    RuleType::LAMBDA_007,
+                    RuleTypeConfig {
+                        enabled: false,
+                        config_detail: RuleTypeConfigDetail::Threshold {
+                            threshold: ThresholdValue::Float(0.1),
+                        },
+                    },
+                );
+                new_rules.insert(RuleType::LAMBDA_008, simple(true));
+                new_rules.insert(RuleType::LAMBDA_009, simple(true));
                 new_rules.insert(
                     RuleType::CW_001,
                     RuleTypeConfig {
@@ -253,16 +327,15 @@ impl RuleConfig {
                         },
                     },
                 );
-                new_rules.insert(RuleType::CW_002, enable(true));
+                new_rules.insert(RuleType::CW_002, simple(true));
+                new_rules.insert(RuleType::CW_003, simple(false));
             }
             Preset::Strict => {
-                // Everything enabled
-                new_rules.insert(RuleType::LAMBDA_001, enable(true));
-                new_rules.insert(RuleType::LAMBDA_002, enable(true)); // ARM
+                new_rules.insert(RuleType::LAMBDA_001, simple(true));
+                new_rules.insert(RuleType::LAMBDA_002, simple(true));
                 new_rules.insert(
                     RuleType::LAMBDA_003,
                     RuleTypeConfig {
-                        // Tags
                         enabled: true,
                         config_detail: RuleTypeConfigDetail::Values {
                             values: vec!["CostCenter".to_string()],
@@ -287,7 +360,7 @@ impl RuleConfig {
                         },
                     },
                 );
-                new_rules.insert(RuleType::LAMBDA_006, enable(true));
+                new_rules.insert(RuleType::LAMBDA_006, simple(true));
                 new_rules.insert(
                     RuleType::LAMBDA_007,
                     RuleTypeConfig {
@@ -297,8 +370,8 @@ impl RuleConfig {
                         },
                     },
                 );
-                new_rules.insert(RuleType::LAMBDA_008, enable(true));
-                new_rules.insert(RuleType::LAMBDA_009, enable(true));
+                new_rules.insert(RuleType::LAMBDA_008, simple(true));
+                new_rules.insert(RuleType::LAMBDA_009, simple(true));
                 new_rules.insert(
                     RuleType::CW_001,
                     RuleTypeConfig {
@@ -308,17 +381,15 @@ impl RuleConfig {
                         },
                     },
                 );
-                new_rules.insert(RuleType::CW_002, enable(true));
-                new_rules.insert(RuleType::CW_003, enable(true));
+                new_rules.insert(RuleType::CW_002, simple(true));
+                new_rules.insert(RuleType::CW_003, simple(true));
             }
         }
 
-        // Apply new rules, merging with existing ones
         for (key, val) in new_rules {
-            self.rules.insert(key.clone(), val.clone());
-            // Also update all environments to ensure consistency
+            self.rules.insert(key, val.clone());
             for env_rules in self.environments.values_mut().flatten() {
-                env_rules.insert(key.clone(), val.clone());
+                env_rules.insert(key, val.clone());
             }
         }
     }
@@ -326,110 +397,17 @@ impl RuleConfig {
 
 impl Default for RuleConfig {
     fn default() -> Self {
-        let mut rules = HashMap::new();
-
-        // Default configurations for each rule
-        rules.insert(
-            RuleType::LAMBDA_001,
-            RuleTypeConfig {
-                enabled: true,
-                config_detail: RuleTypeConfigDetail::Simple,
-            },
-        );
-        rules.insert(
-            RuleType::LAMBDA_002,
-            RuleTypeConfig {
-                enabled: false,
-                config_detail: RuleTypeConfigDetail::Simple,
-            },
-        );
-        rules.insert(
-            RuleType::LAMBDA_003,
-            RuleTypeConfig {
-                enabled: false,
-                config_detail: RuleTypeConfigDetail::Values { values: vec![] },
-            },
-        );
-        rules.insert(
-            RuleType::LAMBDA_004,
-            RuleTypeConfig {
-                enabled: true,
-                config_detail: RuleTypeConfigDetail::Threshold {
-                    threshold: ThresholdValue::Int(0),
-                },
-            },
-        );
-        rules.insert(
-            RuleType::LAMBDA_005,
-            RuleTypeConfig {
-                enabled: false,
-                config_detail: RuleTypeConfigDetail::Value {
-                    value: "INFO".to_string(),
-                },
-            },
-        );
-        rules.insert(
-            RuleType::LAMBDA_006,
-            RuleTypeConfig {
-                enabled: true,
-                config_detail: RuleTypeConfigDetail::Simple,
-            },
-        );
-        rules.insert(
-            RuleType::LAMBDA_007,
-            RuleTypeConfig {
-                enabled: false,
-                config_detail: RuleTypeConfigDetail::Threshold {
-                    threshold: ThresholdValue::Float(0.01),
-                },
-            },
-        );
-
-        rules.insert(
-            RuleType::LAMBDA_008,
-            RuleTypeConfig {
-                enabled: true,
-                config_detail: RuleTypeConfigDetail::Simple,
-            },
-        );
-        rules.insert(
-            RuleType::LAMBDA_009,
-            RuleTypeConfig {
-                enabled: true,
-                config_detail: RuleTypeConfigDetail::Simple,
-            },
-        );
-        rules.insert(
-            RuleType::CW_001,
-            RuleTypeConfig {
-                enabled: true,
-                config_detail: RuleTypeConfigDetail::Threshold {
-                    threshold: ThresholdValue::Int(30),
-                },
-            },
-        );
-        rules.insert(
-            RuleType::CW_002,
-            RuleTypeConfig {
-                enabled: true,
-                config_detail: RuleTypeConfigDetail::Simple,
-            },
-        );
-        rules.insert(
-            RuleType::CW_003,
-            RuleTypeConfig {
-                enabled: false,
-                config_detail: RuleTypeConfigDetail::Simple,
-            },
-        );
-        let mut environments = HashMap::new();
-        environments.insert("default".to_string(), Some(rules.clone()));
-
-        RuleConfig {
-            rules,
-            environments,
+        let mut config = RuleConfig {
+            rules: HashMap::new(),
+            environments: HashMap::new(),
             preset: None,
-        }
+        };
+        config.apply_preset(Preset::Recommended);
+        config.preset = None;
+        config
+            .environments
+            .insert("default".to_string(), Some(config.rules.clone()));
+        config
     }
 }
 
@@ -468,8 +446,15 @@ mod tests {
         let config = Config::default();
         let cloudformation = config.cloudformation;
 
-        // Test with default environment
         assert!(cloudformation.enabled(RuleType::LAMBDA_001, "default"));
         assert!(!cloudformation.enabled(RuleType::LAMBDA_003, "default"));
+    }
+
+    #[test]
+    fn test_rule_type_from_str() {
+        assert_eq!("LAMBDA-002".parse::<RuleType>(), Ok(RuleType::LAMBDA_002));
+        assert_eq!("lambda-002".parse::<RuleType>(), Ok(RuleType::LAMBDA_002));
+        assert_eq!("CW_003".parse::<RuleType>(), Ok(RuleType::CW_003));
+        assert!("INVALID-999".parse::<RuleType>().is_err());
     }
 }

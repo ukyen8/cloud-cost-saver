@@ -23,3 +23,7 @@ Cargo.lock
 .vscode/
 .DS_Store/
 **/.DS_Store
+
+# Generated reports and local SAM config
+/report*.html
+/samconfig.toml
