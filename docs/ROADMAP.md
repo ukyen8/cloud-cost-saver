@@ -16,45 +16,7 @@ Living backlog of upcoming features and stories.
 
 ---
 
-## Now (Next Release — `v0.5.0`)
-
-### Story: Zero-Config CLI & Confidence Tiers
-Make `ccs scan` work with zero flags in 90% of repositories while surfacing all cost-saving opportunities without noisy CI failures.
-- **2-Word Auto-Discovery (`ccs scan`):** Make `-t` optional; auto-discover `cdk.out/*.template.json` first, or `template.yaml`/`template.yml` + `./samconfig.toml` in the working directory.
-- **Auto `prod` vs `non-prod` Classification:** Infer environment tier from `samconfig.toml` keys, `-e`, or CDK stack names (`dev`, `qa`, `uat`, `staging`, `test`, `sandbox` → `NonProd`; `prod`, `prd`, `live` → `Prod`).
-- **`Drop-In` vs `Advisory` Confidence Tiers:** Enable all direct cost-saving rules out of the box—grouping zero-brainer fixes as **Drop-In Wins** (fail CI by default) and precondition-dependent optimizations (`arm64`, `INFREQUENT_ACCESS` logs, `REST` → `HTTP API`) as **Architecture Advisories** (shown in reports & Agent Skill, non-blocking unless `--preset strict`). Keep `$0`-savings tag governance (`LAMBDA-003`) opt-in only.
-- **Config Simplification:** Prune leftover `cloudsaving.yaml` serde complexity in `src/parsers/config.rs`.
-
-### Story: Quantified Savings & Actionable Remediation Engine
-Upgrade the finding model and reports (CLI, JSON, HTML) so every issue shows *how much* it saves and *how* to fix it safely.
-- **Savings Math on Every Rule:**
-  - *Fixed Monthly Savings (`$/mo`):* Deterministic hourly/monthly charges eliminated (e.g., `~$32.85/mo` per NAT Gateway).
-  - *Unit-Rate Savings (`%` + AWS rate delta):* Transparent usage-rate math (e.g., `20% compute: $0.0000166667 → $0.0000133334/GB-s`, `50% log ingestion: $0.50 → $0.25/GB`).
-  - *Optional `--usage-tier <low|medium|high>`:* Ballpark monthly `$` estimates for usage-based rules without requiring AWS credentials.
-- **Executive Savings Summary:** Roll up total fixed `$/mo` savings + variable `%` rate reductions per environment at the top of CLI, HTML, and JSON reports.
-- **Structured Remediation Metadata:** Output pricing rationale, safety preconditions/trade-offs, and before/after YAML snippets (plus CDK construct hints when `aws:cdk:path` is present).
-
-### Story: Networking Cost Rules (`VPC`)
-- **`VPC-001` (NAT Gateway Right-Sizing):** Flag multi-AZ NAT Gateways (catches CDK `new ec2.Vpc()` 3-AZ default = `~$98.55/mo` fixed) and any NAT Gateway in non-prod (`~$32.85/mo` fixed per gateway + `$0.045/GB`).
-- **`VPC-002` (Interface VPC Endpoint Sprawl):** Flag fixed-hourly Interface Endpoints (`~$7.30/mo` per AZ per endpoint) in non-prod environments.
-
-### Story: Database Cost Rules (`RDS` & `DynamoDB`)
-- **`RDS-001` (Aurora Serverless v2 Scale-to-Zero):** Flag `ServerlessV2ScalingConfiguration.MinCapacity > 0` in non-prod (`~$43.80/mo` saved per `0.5` idle ACU when `MinCapacity: 0` auto-pause is supported and no `DBProxy` blocks idle pause).
-- **`RDS-002` (Non-Prod RDS Multi-AZ):** Flag `MultiAZ: true` on `AWS::RDS::DBInstance` in non-prod (**50% off** DB instance cost).
-- **`DDB-001` (DynamoDB Billing & AutoScaling):** Flag `BillingMode: PROVISIONED` in non-prod (where `PAY_PER_REQUEST` scales to `$0.00/mo` idle), or `PROVISIONED` in prod without `ApplicationAutoScaling::ScalableTarget`.
-- **`DDB-002` (DynamoDB GSI Projection Over-Provisioning):** Flag GSIs with `ProjectionType: ALL` (**up to 50% off** GSI storage and duplicated WCU writes when `KEYS_ONLY` or `INCLUDE` works).
-- **`DDB-003` (Non-Prod DynamoDB PITR):** Flag `PointInTimeRecoveryEnabled: true` (`$0.20/GB-mo`) in non-prod environments.
-
-### Story: API, Storage & Secrets Cost Rules (`APIGW`, `S3`, `EBS`, `SEC`)
-- **`APIGW-001` (REST API → HTTP API):** Flag `AWS::ApiGateway::RestApi` / `AWS::Serverless::Api` when no REST-only features (WAF, API Keys, Usage Plans, Request Validators) are used (**~71% cheaper**: `$3.50/M` → `$1.00/M`).
-- **`APIGW-002` (Non-Prod API Cache Clusters):** Flag `CacheClusterEnabled: true` in non-prod (`$14.60–$270+/mo` fixed hourly even at zero traffic).
-- **`S3-001` (S3 Lifecycle & Version Expiry):** Flag versioned buckets missing `NoncurrentVersionExpiration` and buckets missing `AbortIncompleteMultipartUpload` (**30–80% long-term storage savings**).
-- **`EBS-001` (`gp2` → `gp3` Storage):** Flag legacy `gp2` EBS volumes/launch templates (**20% cheaper** per GB-month drop-in).
-- **`SEC-001` (Static Secrets → SSM Parameter Store):** Flag non-rotating `AWS::SecretsManager::Secret` resources (`$0.40/mo` per secret per environment) where free SSM Parameter Store Standard (`$0.00`) applies.
-
----
-
-## Next (`v0.6.0` — AI Agent Skill & Public Validation)
+## Now (Next Release — `v0.6.0` — AI Agent Skill & Public Validation)
 
 ### Story: Agent-Ready JSON Contract & Official `cloud-cost-saver` Skill
 Turn `ccs` into an automated FinOps refactor workflow inside Claude Code, Antigravity, Cursor, and Codex.

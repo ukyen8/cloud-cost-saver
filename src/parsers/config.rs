@@ -1,20 +1,17 @@
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::str::FromStr;
 use strum::{AsRefStr, IntoEnumIterator};
 use strum_macros::EnumIter;
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct RuleTypeConfig {
     pub enabled: bool,
-    #[serde(flatten)]
     pub config_detail: RuleTypeConfigDetail,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
-#[serde(untagged)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum ThresholdValue {
     Int(u64),
     Float(f64),
@@ -28,84 +25,18 @@ pub enum RuleTypeConfigDetail {
     Simple,
 }
 
-impl<'de> Deserialize<'de> for RuleTypeConfigDetail {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let map = HashMap::<String, serde_yaml::Value>::deserialize(deserializer)?;
-
-        if let Some(values) = map.get("values") {
-            if let Some(values) = values.as_sequence() {
-                let values = values
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect();
-                return Ok(RuleTypeConfigDetail::Values { values });
-            }
-        } else if let Some(threshold) = map.get("threshold") {
-            if let Some(threshold) = threshold.as_u64() {
-                return Ok(RuleTypeConfigDetail::Threshold {
-                    threshold: ThresholdValue::Int(threshold),
-                });
-            } else if let Some(threshold) = threshold.as_f64() {
-                return Ok(RuleTypeConfigDetail::Threshold {
-                    threshold: ThresholdValue::Float(threshold),
-                });
-            }
-        } else if let Some(value) = map.get("value") {
-            if let Some(value) = value.as_str() {
-                return Ok(RuleTypeConfigDetail::Value {
-                    value: value.to_string(),
-                });
-            }
-        }
-
-        Ok(RuleTypeConfigDetail::Simple)
-    }
-}
-
-impl Serialize for RuleTypeConfigDetail {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match self {
-            RuleTypeConfigDetail::Simple => {
-                let map = serializer.serialize_map(Some(0))?;
-                map.end()
-            }
-            RuleTypeConfigDetail::Value { value } => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("value", value)?;
-                map.end()
-            }
-            RuleTypeConfigDetail::Values { values } => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("values", values)?;
-                map.end()
-            }
-            RuleTypeConfigDetail::Threshold { threshold } => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("threshold", threshold)?;
-                map.end()
-            }
-        }
-    }
-}
-
 impl RuleTypeConfigDetail {
-    pub fn get_value(&self) -> Option<&String> {
+    pub fn get_value(&self) -> Option<&str> {
         if let RuleTypeConfigDetail::Value { value } = self {
-            Some(value)
+            Some(value.as_str())
         } else {
             None
         }
     }
 
-    pub fn get_values(&self) -> Option<&Vec<String>> {
+    pub fn get_values(&self) -> Option<&[String]> {
         if let RuleTypeConfigDetail::Values { values } = self {
-            Some(values)
+            Some(values.as_slice())
         } else {
             None
         }
@@ -147,6 +78,24 @@ pub enum RuleType {
     CW_001,
     CW_002,
     CW_003,
+    VPC_001,
+    VPC_002,
+    RDS_001,
+    RDS_002,
+    DDB_001,
+    DDB_002,
+    DDB_003,
+    APIGW_001,
+    APIGW_002,
+    S3_001,
+    EBS_001,
+    SEC_001,
+}
+
+impl RuleType {
+    pub fn code(&self) -> String {
+        self.as_ref().replace('_', "-")
+    }
 }
 
 impl FromStr for RuleType {
@@ -157,240 +106,254 @@ impl FromStr for RuleType {
         Self::iter()
             .find(|rule| rule.as_ref() == normalized)
             .ok_or_else(|| {
-                let valid: Vec<String> =
-                    Self::iter().map(|r| r.as_ref().replace('_', "-")).collect();
+                let valid: Vec<String> = Self::iter().map(|r| r.code()).collect();
                 format!("Unknown rule ID '{}'. Valid IDs: {}", s, valid.join(", "))
             })
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, clap::ValueEnum, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
     Minimal,
+    #[default]
     Recommended,
     Strict,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageTier {
+    Low,
+    Medium,
+    High,
+}
+
+impl UsageTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+pub enum ConfidenceTier {
+    #[serde(rename = "drop-in")]
+    DropIn,
+    #[serde(rename = "advisory")]
+    Advisory,
+}
+
+impl ConfidenceTier {
+    pub fn badge_label(&self) -> &'static str {
+        match self {
+            Self::DropIn => "DROP-IN",
+            Self::Advisory => "ADVISORY",
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+pub enum EnvTier {
+    #[serde(rename = "prod")]
+    Prod,
+    #[serde(rename = "non-prod")]
+    NonProd,
+}
+
+impl EnvTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Prod => "prod",
+            Self::NonProd => "non-prod",
+        }
+    }
+
+    pub fn is_non_prod(&self) -> bool {
+        matches!(self, Self::NonProd)
+    }
+}
+
+/// Splits an identifier (kebab-case, snake_case, dot/slash paths, or CamelCase) into lowercase word tokens.
+pub fn split_identifier_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let mut current = String::new();
+
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(current.to_ascii_lowercase());
+                current.clear();
+            }
+            continue;
+        }
+
+        if i > 0 && ch.is_ascii_uppercase() && !current.is_empty() {
+            let prev = chars[i - 1];
+            let next_is_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if prev.is_ascii_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_ascii_uppercase() && next_is_lower)
+            {
+                tokens.push(current.to_ascii_lowercase());
+                current.clear();
+            }
+        }
+
+        current.push(ch);
+    }
+
+    if !current.is_empty() {
+        tokens.push(current.to_ascii_lowercase());
+    }
+
+    tokens
+}
+
+/// Classifies an environment name, stack name, or parameter value into `EnvTier` + normalized label.
+/// Returns `None` when no recognizable prod/non-prod token is present.
+pub fn classify_env_text(input: &str) -> Option<(EnvTier, String)> {
+    let tokens = split_identifier_tokens(input);
+    if tokens.is_empty() {
+        return None;
+    }
+
+    // Check multi-word "non-prod" / "non-production" first so "prod" inside "non-prod" never wins.
+    for pair in tokens.windows(2) {
+        if pair[0] == "non" && matches!(pair[1].as_str(), "prod" | "production" | "prd") {
+            return Some((EnvTier::NonProd, "non-prod".to_string()));
+        }
+    }
+
+    for tok in &tokens {
+        match tok.as_str() {
+            "nonprod" => return Some((EnvTier::NonProd, "non-prod".to_string())),
+            "dev" | "development" => return Some((EnvTier::NonProd, "dev".to_string())),
+            "qa" => return Some((EnvTier::NonProd, "qa".to_string())),
+            "uat" => return Some((EnvTier::NonProd, "uat".to_string())),
+            "stage" | "staging" | "stg" => return Some((EnvTier::NonProd, "staging".to_string())),
+            "test" | "testing" => return Some((EnvTier::NonProd, "test".to_string())),
+            "sandbox" | "sbx" => return Some((EnvTier::NonProd, "sandbox".to_string())),
+            "prod" | "production" | "prd" => return Some((EnvTier::Prod, "prod".to_string())),
+            "live" => return Some((EnvTier::Prod, "live".to_string())),
+            _ => {}
+        }
+    }
+
+    None
+}
+
+#[derive(Debug, Clone)]
 pub struct RuleConfig {
     pub rules: HashMap<RuleType, RuleTypeConfig>,
-    pub environments: HashMap<String, Option<HashMap<RuleType, RuleTypeConfig>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset: Option<Preset>,
+    pub preset: Preset,
 }
 
 impl RuleConfig {
-    pub fn enabled(&self, violation: RuleType, environment: &str) -> bool {
-        if let Some(rule) = self
-            .environments
-            .get(environment)
-            .and_then(|env| env.as_ref())
-            .and_then(|rules| rules.get(&violation))
-        {
-            return rule.enabled;
-        }
-        // Fallback to base rules
-        self.rules
-            .get(&violation)
-            .map(|r| r.enabled)
-            .unwrap_or(false)
+    pub fn enabled(&self, rule: RuleType) -> bool {
+        self.rules.get(&rule).is_some_and(|r| r.enabled)
     }
 
-    pub fn get_rule(&self, rule: RuleType, environment: &str) -> Option<&RuleTypeConfig> {
-        self.environments
-            .get(environment)
-            .and_then(|rules| rules.as_ref())
-            .and_then(|rules| rules.get(&rule))
-            .or_else(|| self.rules.get(&rule))
+    pub fn get_rule(&self, rule: RuleType) -> Option<&RuleTypeConfig> {
+        self.rules.get(&rule)
     }
 
     pub fn disable_rule(&mut self, rule: RuleType) {
         if let Some(r) = self.rules.get_mut(&rule) {
             r.enabled = false;
         }
-        for env_rules in self.environments.values_mut().flatten() {
-            if let Some(r) = env_rules.get_mut(&rule) {
-                r.enabled = false;
+    }
+
+    #[cfg(test)]
+    pub fn enable_rule(&mut self, rule: RuleType, detail: Option<RuleTypeConfigDetail>) {
+        if let Some(r) = self.rules.get_mut(&rule) {
+            r.enabled = true;
+            if let Some(d) = detail {
+                r.config_detail = d;
             }
         }
     }
 
     pub fn apply_preset(&mut self, preset: Preset) {
-        self.preset = Some(preset);
-        let mut new_rules = HashMap::new();
+        self.preset = preset;
+        let include_advisories = matches!(preset, Preset::Recommended | Preset::Strict);
+        let is_strict = preset == Preset::Strict;
+        let cw_retention_days = if is_strict { 14 } else { 30 };
 
-        let simple = |enabled: bool| RuleTypeConfig {
-            enabled,
-            config_detail: RuleTypeConfigDetail::Simple,
-        };
+        for rule in RuleType::iter() {
+            let cfg = match rule {
+                // Drop-In rules: enabled across Minimal, Recommended, and Strict
+                RuleType::LAMBDA_001
+                | RuleType::LAMBDA_006
+                | RuleType::LAMBDA_009
+                | RuleType::CW_002
+                | RuleType::VPC_001
+                | RuleType::RDS_001
+                | RuleType::RDS_002
+                | RuleType::DDB_001
+                | RuleType::DDB_003
+                | RuleType::APIGW_002
+                | RuleType::S3_001
+                | RuleType::EBS_001 => RuleTypeConfig {
+                    enabled: true,
+                    config_detail: RuleTypeConfigDetail::Simple,
+                },
+                RuleType::LAMBDA_004 => RuleTypeConfig {
+                    enabled: true,
+                    config_detail: RuleTypeConfigDetail::Threshold {
+                        threshold: ThresholdValue::Int(0),
+                    },
+                },
+                RuleType::LAMBDA_005 => RuleTypeConfig {
+                    enabled: preset != Preset::Minimal,
+                    config_detail: RuleTypeConfigDetail::Value {
+                        value: "INFO".to_string(),
+                    },
+                },
+                RuleType::LAMBDA_007 => RuleTypeConfig {
+                    enabled: preset != Preset::Minimal,
+                    config_detail: RuleTypeConfigDetail::Threshold {
+                        threshold: ThresholdValue::Float(0.1),
+                    },
+                },
+                RuleType::CW_001 => RuleTypeConfig {
+                    enabled: preset != Preset::Minimal,
+                    config_detail: RuleTypeConfigDetail::Threshold {
+                        threshold: ThresholdValue::Int(cw_retention_days),
+                    },
+                },
 
-        match preset {
-            Preset::Minimal => {
-                new_rules.insert(RuleType::LAMBDA_001, simple(true));
-                new_rules.insert(RuleType::LAMBDA_002, simple(false));
-                new_rules.insert(
-                    RuleType::LAMBDA_003,
-                    RuleTypeConfig {
-                        enabled: false,
-                        config_detail: RuleTypeConfigDetail::Values { values: vec![] },
-                    },
-                );
-                new_rules.insert(
-                    RuleType::LAMBDA_004,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Int(0),
-                        },
-                    },
-                );
-                new_rules.insert(
-                    RuleType::LAMBDA_005,
-                    RuleTypeConfig {
-                        enabled: false,
-                        config_detail: RuleTypeConfigDetail::Value {
-                            value: "INFO".to_string(),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::LAMBDA_006, simple(false));
-                new_rules.insert(
-                    RuleType::LAMBDA_007,
-                    RuleTypeConfig {
-                        enabled: false,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Float(0.1),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::LAMBDA_008, simple(false));
-                new_rules.insert(RuleType::LAMBDA_009, simple(true));
-                new_rules.insert(
-                    RuleType::CW_001,
-                    RuleTypeConfig {
-                        enabled: false,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Int(30),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::CW_002, simple(true));
-                new_rules.insert(RuleType::CW_003, simple(false));
-            }
-            Preset::Recommended => {
-                new_rules.insert(RuleType::LAMBDA_001, simple(true));
-                new_rules.insert(RuleType::LAMBDA_002, simple(false));
-                new_rules.insert(
-                    RuleType::LAMBDA_003,
-                    RuleTypeConfig {
-                        enabled: false,
-                        config_detail: RuleTypeConfigDetail::Values { values: vec![] },
-                    },
-                );
-                new_rules.insert(
-                    RuleType::LAMBDA_004,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Int(0),
-                        },
-                    },
-                );
-                new_rules.insert(
-                    RuleType::LAMBDA_005,
-                    RuleTypeConfig {
-                        enabled: false,
-                        config_detail: RuleTypeConfigDetail::Value {
-                            value: "INFO".to_string(),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::LAMBDA_006, simple(true));
-                new_rules.insert(
-                    RuleType::LAMBDA_007,
-                    RuleTypeConfig {
-                        enabled: false,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Float(0.1),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::LAMBDA_008, simple(true));
-                new_rules.insert(RuleType::LAMBDA_009, simple(true));
-                new_rules.insert(
-                    RuleType::CW_001,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Int(30),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::CW_002, simple(true));
-                new_rules.insert(RuleType::CW_003, simple(false));
-            }
-            Preset::Strict => {
-                new_rules.insert(RuleType::LAMBDA_001, simple(true));
-                new_rules.insert(RuleType::LAMBDA_002, simple(true));
-                new_rules.insert(
-                    RuleType::LAMBDA_003,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Values {
-                            values: vec!["CostCenter".to_string()],
-                        },
-                    },
-                );
-                new_rules.insert(
-                    RuleType::LAMBDA_004,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Int(0),
-                        },
-                    },
-                );
-                new_rules.insert(
-                    RuleType::LAMBDA_005,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Value {
-                            value: "INFO".to_string(),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::LAMBDA_006, simple(true));
-                new_rules.insert(
-                    RuleType::LAMBDA_007,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Float(0.1),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::LAMBDA_008, simple(true));
-                new_rules.insert(RuleType::LAMBDA_009, simple(true));
-                new_rules.insert(
-                    RuleType::CW_001,
-                    RuleTypeConfig {
-                        enabled: true,
-                        config_detail: RuleTypeConfigDetail::Threshold {
-                            threshold: ThresholdValue::Int(14),
-                        },
-                    },
-                );
-                new_rules.insert(RuleType::CW_002, simple(true));
-                new_rules.insert(RuleType::CW_003, simple(true));
-            }
-        }
+                // Architecture Advisories: enabled out-of-the-box in Recommended & Strict (non-blocking unless Strict)
+                RuleType::LAMBDA_002
+                | RuleType::LAMBDA_008
+                | RuleType::CW_003
+                | RuleType::VPC_002
+                | RuleType::DDB_002
+                | RuleType::APIGW_001
+                | RuleType::SEC_001 => RuleTypeConfig {
+                    enabled: include_advisories,
+                    config_detail: RuleTypeConfigDetail::Simple,
+                },
 
-        for (key, val) in new_rules {
-            self.rules.insert(key, val.clone());
-            for env_rules in self.environments.values_mut().flatten() {
-                env_rules.insert(key, val.clone());
-            }
+                // $0-savings tag governance: opt-in only (Strict or explicit enable)
+                RuleType::LAMBDA_003 => RuleTypeConfig {
+                    enabled: is_strict,
+                    config_detail: RuleTypeConfigDetail::Values {
+                        values: if is_strict {
+                            vec!["CostCenter".to_string()]
+                        } else {
+                            vec![]
+                        },
+                    },
+                },
+            };
+
+            self.rules.insert(rule, cfg);
         }
     }
 }
@@ -399,19 +362,14 @@ impl Default for RuleConfig {
     fn default() -> Self {
         let mut config = RuleConfig {
             rules: HashMap::new(),
-            environments: HashMap::new(),
-            preset: None,
+            preset: Preset::Recommended,
         };
         config.apply_preset(Preset::Recommended);
-        config.preset = None;
-        config
-            .environments
-            .insert("default".to_string(), Some(config.rules.clone()));
         config
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Config {
     pub cloudformation: RuleConfig,
 }
@@ -421,40 +379,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_config() {
+    fn test_default_recommended_config() {
         let config = Config::default();
-        let cloudformation = config.cloudformation;
+        let cfn = config.cloudformation;
 
-        assert!(!cloudformation.enabled(RuleType::LAMBDA_003, "default"));
-        assert!(!cloudformation.enabled(RuleType::LAMBDA_002, "default"));
-        assert!(cloudformation.enabled(RuleType::LAMBDA_001, "default"));
-        assert!(cloudformation.enabled(RuleType::CW_001, "default"));
-        assert!(!cloudformation.enabled(RuleType::CW_003, "default"));
+        // $0 tag governance remains opt-in
+        assert!(!cfn.enabled(RuleType::LAMBDA_003));
 
-        let cw_log_retention_policy = cloudformation.rules.get(&RuleType::CW_001).unwrap();
-        assert_eq!(
-            cw_log_retention_policy
-                .config_detail
-                .get_threshold_int()
-                .unwrap(),
-            30
-        );
+        // Direct cost-saving rules (Drop-In + Advisories) are enabled out-of-the-box
+        assert!(cfn.enabled(RuleType::LAMBDA_001));
+        assert!(cfn.enabled(RuleType::LAMBDA_002));
+        assert!(cfn.enabled(RuleType::CW_001));
+        assert!(cfn.enabled(RuleType::CW_003));
+        assert!(cfn.enabled(RuleType::VPC_001));
+        assert!(cfn.enabled(RuleType::VPC_002));
+        assert!(cfn.enabled(RuleType::RDS_001));
+        assert!(cfn.enabled(RuleType::RDS_002));
+        assert!(cfn.enabled(RuleType::DDB_001));
+        assert!(cfn.enabled(RuleType::DDB_002));
+        assert!(cfn.enabled(RuleType::DDB_003));
+        assert!(cfn.enabled(RuleType::APIGW_001));
+        assert!(cfn.enabled(RuleType::APIGW_002));
+        assert!(cfn.enabled(RuleType::S3_001));
+        assert!(cfn.enabled(RuleType::EBS_001));
+        assert!(cfn.enabled(RuleType::SEC_001));
+
+        let cw_retention = cfn.get_rule(RuleType::CW_001).unwrap();
+        assert_eq!(cw_retention.config_detail.get_threshold_int(), Some(30));
     }
 
     #[test]
-    fn test_default_environment() {
-        let config = Config::default();
-        let cloudformation = config.cloudformation;
+    fn test_minimal_and_strict_presets() {
+        let mut cfn = RuleConfig::default();
+        cfn.apply_preset(Preset::Minimal);
+        assert!(cfn.enabled(RuleType::LAMBDA_001));
+        assert!(!cfn.enabled(RuleType::LAMBDA_002));
+        assert!(!cfn.enabled(RuleType::CW_003));
+        assert!(!cfn.enabled(RuleType::APIGW_001));
+        assert!(!cfn.enabled(RuleType::LAMBDA_003));
 
-        assert!(cloudformation.enabled(RuleType::LAMBDA_001, "default"));
-        assert!(!cloudformation.enabled(RuleType::LAMBDA_003, "default"));
+        cfn.apply_preset(Preset::Strict);
+        assert!(cfn.enabled(RuleType::LAMBDA_003));
+        assert!(cfn.enabled(RuleType::LAMBDA_002));
+        assert_eq!(
+            cfn.get_rule(RuleType::CW_001)
+                .unwrap()
+                .config_detail
+                .get_threshold_int(),
+            Some(14)
+        );
     }
 
     #[test]
     fn test_rule_type_from_str() {
         assert_eq!("LAMBDA-002".parse::<RuleType>(), Ok(RuleType::LAMBDA_002));
-        assert_eq!("lambda-002".parse::<RuleType>(), Ok(RuleType::LAMBDA_002));
-        assert_eq!("CW_003".parse::<RuleType>(), Ok(RuleType::CW_003));
+        assert_eq!("vpc-001".parse::<RuleType>(), Ok(RuleType::VPC_001));
+        assert_eq!("APIGW_001".parse::<RuleType>(), Ok(RuleType::APIGW_001));
+        assert_eq!("sec-001".parse::<RuleType>(), Ok(RuleType::SEC_001));
         assert!("INVALID-999".parse::<RuleType>().is_err());
+    }
+
+    #[test]
+    fn test_classify_env_text() {
+        assert_eq!(
+            classify_env_text("DevStack"),
+            Some((EnvTier::NonProd, "dev".to_string()))
+        );
+        assert_eq!(
+            classify_env_text("my-app-staging-us-east-1"),
+            Some((EnvTier::NonProd, "staging".to_string()))
+        );
+        assert_eq!(
+            classify_env_text("UATApiStack"),
+            Some((EnvTier::NonProd, "uat".to_string()))
+        );
+        assert_eq!(
+            classify_env_text("non-prod-network"),
+            Some((EnvTier::NonProd, "non-prod".to_string()))
+        );
+        assert_eq!(
+            classify_env_text("ProdApiStack"),
+            Some((EnvTier::Prod, "prod".to_string()))
+        );
+        assert_eq!(
+            classify_env_text("orders-live"),
+            Some((EnvTier::Prod, "live".to_string()))
+        );
+        // Must not false-match substrings inside words like Product, Device, Latest
+        assert_eq!(classify_env_text("ProductCatalogStack"), None);
+        assert_eq!(classify_env_text("DeviceRegistryStack"), None);
+        assert_eq!(classify_env_text("LatestReleaseStack"), None);
+        assert_eq!(classify_env_text("ApiStack"), None);
+        assert_eq!(classify_env_text("default"), None);
     }
 }

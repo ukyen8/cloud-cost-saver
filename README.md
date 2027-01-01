@@ -1,34 +1,24 @@
 # Cloud Cost Saver (`ccs`)
 
-A fast, offline Rust CLI for analyzing **AWS CloudFormation**, **AWS SAM**, and synthesized **AWS CDK (`cdk.out/`)** templates to identify actionable cost-saving opportunities.
+A fast, offline Rust FinOps CLI for **AWS CloudFormation**, **AWS SAM**, and synthesized **AWS CDK (`cdk.out/`)** templates that quantifies monthly **`$/mo`** and **`%` unit-rate** cloud savings with actionable IaC fixes.
 
-> **Note**: This project is actively developed. See [docs/ROADMAP.md](docs/ROADMAP.md) for upcoming milestones.
+> **Note**: Actively developed. See [docs/ROADMAP.md](docs/ROADMAP.md) for upcoming milestones.
 
 ## Features
 
-- **YAML, JSON & AWS CDK (`cdk.out/`) Support**: Scan single CloudFormation/SAM YAML or JSON files, or point `-t` directly at a synthesized `cdk.out/` directory to scan multi-stack CDK apps with human-readable `aws:cdk:path` construct paths.
-- **Multi-Environment Support**: Reads `samconfig.toml` to evaluate per-environment parameter overrides and conditions across environments (e.g., `default`, `dev`, `prod`).
-- **Intrinsic Function Resolution**: Resolves `!Ref`, `!FindInMap`, `!If`, `!Equals`, `!Not`, `!And`, `!Or`, and long `Fn::*` equivalents across `Globals` and resource `Properties`.
-- **Flexible Developer Controls**: Choose from `--preset <minimal|recommended|strict>`, ignore specific rules with `--ignore`, run report-only scans with `--no-fail`, and suppress individual findings via inline YAML comments or CDK resource metadata.
-- **Text, JSON & Interactive HTML Reports**: Generate terminal output, machine-readable JSON (with `environment`, `cdk_path`, `file`, and 1-based `line`), or interactive multi-environment HTML reports.
+- **Zero-Config `ccs scan`**: Run `ccs scan` with zero flags—automatically discovers `cdk.out/*.template.json` first, or `template.yaml`/`template.yml` + `./samconfig.toml` in your working directory.
+- **Auto `prod` vs `non-prod` Environment Intelligence**: Infers `non-prod` (`dev`, `qa`, `uat`, `staging`, `test`, `sandbox`) vs `prod` (`prod`, `prd`, `live`) from `samconfig.toml`, `-e`, CDK stack names, and template parameters—catching non-prod NAT Gateways, Multi-AZ RDS, Aurora idle ACUs, API cache clusters, and PITR without noisy false positives on production stacks.
+- **`Drop-In` vs `Advisory` Confidence Tiers**: Surfaces all 23 direct cost-saving rules out of the box. Zero-brainer **Drop-In Wins** fail CI by default, while precondition-dependent **Architecture Advisories** (`arm64`, `INFREQUENT_ACCESS` logs, `REST` -> `HTTP API`) appear in reports without blocking CI unless `--preset strict` is passed.
+- **Quantified Savings & Actionable Fixes**: Executive Savings Summary rolls up deterministic fixed `$/mo` savings, transparent AWS unit-rate `%` deltas, optional `--usage-tier <low|medium|high>` monthly estimates, safety preconditions, before/after YAML diffs, and AWS CDK construct hints across Text, JSON, and interactive HTML reports.
+- **Full Intrinsic Resolution**: Evaluates `!Ref`, `!FindInMap`, `!If`, `!Equals`, `!Not`, `!And`, `!Or`, and long `Fn::*` intrinsics across `Globals`, `Conditions`, and `Resources`.
 
 ## Installation
 
 ### Option 1: Download Binary
 
-Download the latest binary for your operating system from the [Releases](https://github.com/ukyen8/cloud-cost-saver/releases) page:
-
-1. Download the binary/executable.
-2. Rename it to `ccs` (or `ccs.exe` on Windows).
-3. Add it to your `PATH` or run it directly.
-
-```sh
-./ccs scan -t template.yaml
-```
+Download the latest binary for your operating system from the [Releases](https://github.com/ukyen8/cloud-cost-saver/releases) page, rename it to `ccs` (`ccs.exe` on Windows), and place it on your `PATH`.
 
 ### Option 2: Build from Source
-
-If you have Rust installed:
 
 ```sh
 git clone https://github.com/ukyen8/cloud-cost-saver.git
@@ -39,59 +29,46 @@ cargo build --release
 
 ## Usage
 
-> **Tip**: If you are running from source code, replace `ccs` with `cargo run --` in the examples below.
-
-### Basic Scan (CloudFormation / SAM)
+### Zero-Config Scan (CDK, SAM, or CloudFormation)
 
 ```sh
-ccs scan -t template.yaml
-```
-
-### Scan a Synthesized AWS CDK App (`cdk.out/`)
-
-```sh
+# In an AWS CDK repo:
 npx cdk synth --quiet
-ccs scan -t cdk.out/
+ccs scan
+
+# In an AWS SAM or CloudFormation repo (auto-loads template.yaml + samconfig.toml):
+ccs scan
 ```
 
-### Multi-Environment Scan with HTML or JSON Report
+### Quantified Savings with Usage-Tier Estimates & HTML/JSON Reports
 
 ```sh
-ccs scan \
-  --template src/fixtures/aws/cfn-advanced-cost.yaml \
-  --samconfig src/fixtures/aws/samconfig.toml \
-  --preset strict \
-  --format html \
-  --no-fail > report.html
-```
-
-```sh
-ccs scan -t cdk.out/ --preset recommended --ignore LAMBDA-008 --format json --no-fail
+ccs scan --usage-tier medium --format html --no-fail > report.html
+ccs scan -t cdk.out/ --usage-tier high --format json --no-fail
 ```
 
 ### CLI Options
 
 | Option | Short | Description | Default |
 |--------|-------|-------------|---------|
-| `--template` | `-t` | Path to a YAML/JSON template file or directory (e.g., `cdk.out/`) | **Required** |
-| `--samconfig` | `-s` | Path to `samconfig.toml` | None |
-| `--environment` | `-e` | Fallback environment name when no `samconfig.toml` is provided | `default` |
+| `--template` | `-t` | Path to a YAML/JSON template file or directory (auto-discovers `cdk.out/` or `template.yaml` when omitted) | Auto-discover |
+| `--samconfig` | `-s` | Path to `samconfig.toml` (auto-discovered in working directory when `-t` is omitted) | Auto-discover |
+| `--environment` | `-e` | Override environment name (auto-classified into `prod` vs `non-prod`) | Auto / `default` |
 | `--format` | | Output format (`text`, `json`, `html`) | `text` |
 | `--preset` | | Rule preset (`minimal`, `recommended`, `strict`) | `recommended` |
+| `--usage-tier` | | Optional workload tier (`low`, `medium`, `high`) for ballpark `$/mo` estimates on usage-based rules | None |
 | `--ignore` | | Rule IDs to ignore (comma-separated or repeated, e.g., `LAMBDA-002,CW-003`) | None |
-| `--no-fail` | | Report-only mode: always exit with status code `0` when violations are found | `false` |
+| `--no-fail` | | Report-only mode: always exit `0` even if blocking `Drop-In` findings exist | `false` |
 
-## Presets
+## Presets & Confidence Tiers
 
-- **`minimal`**: High-confidence cost leaks only (`LAMBDA-001`, `LAMBDA-004`, `LAMBDA-009`, `CW-002`).
-- **`recommended`** *(default)*: Balanced production defaults (`minimal` + `LAMBDA-006`, `LAMBDA-008`, `CW-001` at 30 days).
-- **`strict`**: All rules enabled, including ARM64 (`LAMBDA-002`), required tags (`LAMBDA-003`), Powertools tuning (`LAMBDA-005`, `LAMBDA-007`), stricter log retention (`CW-001` at 14 days), and `INFREQUENT_ACCESS` log class (`CW-003`).
+- **`recommended`** *(default)*: Enables all 23 direct cost-saving rules (`Drop-In` + `Advisory`). Only `Drop-In` findings fail CI; `Advisory` findings are non-blocking. `$0`-savings tag governance (`LAMBDA-003`) remains off.
+- **`minimal`**: Enables `Drop-In` cost-leak rules only, hiding `Advisory` suggestions.
+- **`strict`**: Enables all 24 rules (including `LAMBDA-003` `CostCenter` tags and 14-day `CW-001` retention) and treats `Advisory` findings as CI-blocking.
 
 ## Inline & CDK Suppressions
 
 ### YAML Inline Comments
-
-Suppress rules on the line above a resource/property, inline on the same line, or for the entire file:
 
 ```yaml
 # ccs-ignore-file: CW-003
@@ -102,54 +79,61 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Handler: index.handler
-
-  AuditLogs:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      RetentionInDays: 90 # ccs-ignore: CW-001
 ```
 
 ### AWS CDK / CloudFormation Metadata
 
-Attach `ccs` metadata to any `CfnResource` (or stack template `Metadata`):
-
 ```ts
 (fn.node.defaultChild as cdk.CfnResource).addMetadata('ccs', {
-  ignore: [
-    { id: 'LAMBDA-002', reason: 'Requires x86_64 native dependency' },
-  ],
+  ignore: [{ id: 'LAMBDA-002', reason: 'Requires x86_64 native dependency' }],
 });
 ```
 
-Short array or string forms (`{ ignore: ['LAMBDA-002'] }` or `'ccs:ignore': 'LAMBDA-002'`) are also supported.
+## Rules Catalog (24 Rules)
 
-## Rules
+### Networking (`VPC`)
 
-### Lambda
+| Code | Tier | Savings | Description |
+|------|------|---------|-------------|
+| `VPC-001` | `Drop-In` (non-prod) / `Advisory` (prod) | `~$32.85/mo` per NAT + `$0.045/GB` | Flags multi-AZ NAT Gateways in prod (e.g., 3-AZ CDK default = `~$98.55/mo`) and any NAT Gateway in non-prod. |
+| `VPC-002` | `Advisory` | `~$7.30/mo` per AZ/subnet | Flags fixed-hourly `Interface` VPC Endpoints in non-prod (ignores free S3/DynamoDB `Gateway` endpoints). |
 
-| Code | Description |
-|------|-------------|
-| `LAMBDA-001` | **Log Group Retention**: Ensure Log Groups are explicitly created (`LoggingConfig.LogGroup`, explicit `AWS::Logs::LogGroup` for `/aws/lambda/<FunctionName>`, or CDK `Custom::LogRetention`) to avoid infinite storage costs. |
-| `LAMBDA-002` | **Architecture**: Suggests using **ARM64** architecture for up to 20% compute cost savings. |
-| `LAMBDA-003` | **Tagging**: Checks for required cost-allocation tags (supports both CloudFormation `[{ Key, Value }]` lists and SAM `{ Key: Value }` maps). |
-| `LAMBDA-004` | **Async Retries**: Flags async invocation retry attempts exceeding the configured maximum threshold. |
-| `LAMBDA-005` | **Powertools Log Level**: Flags overly verbose `POWERTOOLS_LOG_LEVEL` settings (e.g., `DEBUG` when `INFO` is expected). |
-| `LAMBDA-006` | **Log Events**: Flags `POWERTOOLS_LOGGER_LOG_EVENT: true` to reduce log ingestion volume. |
-| `LAMBDA-007` | **Sample Rate**: Flags `POWERTOOLS_LOGGER_SAMPLE_RATE` values exceeding the configured maximum threshold. |
-| `LAMBDA-008` | **VPC Gateway Endpoints**: Checks that templates with VPC-attached Lambdas configure S3/DynamoDB Gateway Endpoints to avoid NAT Gateway data transfer charges. |
-| `LAMBDA-009` | **Static Concurrency**: Detects static Provisioned Concurrency without Application Auto Scaling. |
+### Databases (`RDS` & `DynamoDB`)
 
-### CloudWatch
+| Code | Tier | Savings | Description |
+|------|------|---------|-------------|
+| `RDS-001` | `Drop-In` | `~$43.80/mo` per `0.5` ACU | Flags Aurora Serverless v2 `MinCapacity > 0` in non-prod when no `RDS::DBProxy` blocks auto-pause to `0` ACU. |
+| `RDS-002` | `Drop-In` | **50% off** DB instance & storage | Flags `MultiAZ: true` on `AWS::RDS::DBInstance` in non-prod. |
+| `DDB-001` | `Drop-In` | `~$2.85+/mo` per table / **50% off** | Flags `PROVISIONED` DynamoDB tables in non-prod (`PAY_PER_REQUEST` idles at `$0/mo`) or static `PROVISIONED` in prod without Auto Scaling. |
+| `DDB-002` | `Advisory` | **Up to 50%+ off** GSI storage/writes | Flags GSIs with `ProjectionType: ALL` where `KEYS_ONLY` or `INCLUDE` avoids full item duplication. |
+| `DDB-003` | `Drop-In` | `$0.20/GB-mo` (**44% off** storage+backup) | Flags `PointInTimeRecoveryEnabled: true` in non-prod environments. |
 
-| Code | Description |
-|------|-------------|
-| `CW-001` | **Retention Period**: Flags Log Groups whose `RetentionInDays` exceeds the preset threshold (30 days in `recommended`, 14 days in `strict`). |
-| `CW-002` | **Missing Retention**: Flags Log Groups with no `RetentionInDays` configured (infinite retention). |
-| `CW-003` | **Log Class**: Suggests using `INFREQUENT_ACCESS` log class instead of `STANDARD` where appropriate. |
+### API, Storage & Secrets (`APIGW`, `S3`, `EBS`, `SEC`)
 
-## Contributing
+| Code | Tier | Savings | Description |
+|------|------|---------|-------------|
+| `APIGW-001` | `Advisory` | **~71% off** (`$3.50/M` -> `$1.00/M`) | Flags REST APIs (`RestApi` / `Serverless::Api`) not using REST-only features (WAF, API Keys/Usage Plans, Request Validators, Private endpoints, Caching). |
+| `APIGW-002` | `Drop-In` | `$14.60–$2,774/mo` fixed | Flags `CacheClusterEnabled: true` on API Gateway stages/deployments in non-prod. |
+| `S3-001` | `Drop-In` | **30–80% off** long-term S3 bloat | Flags versioned buckets missing `NoncurrentVersionExpiration` and buckets missing `AbortIncompleteMultipartUpload`. |
+| `EBS-001` | `Drop-In` | **20% off** (`$0.10` -> `$0.08/GB-mo`) | Flags legacy `gp2` EBS volumes, EC2 instances, and launch templates (`gp3` drop-in). |
+| `SEC-001` | `Advisory` | `$0.40/mo` -> `$0.00/mo` per secret | Flags non-rotating Secrets Manager secrets eligible for free SSM Parameter Store Standard (`SecureString`). |
 
-Contributions are welcome! Please open an issue or submit a PR.
+### Compute & Logging (`LAMBDA` & `CW`)
+
+| Code | Tier | Savings | Description |
+|------|------|---------|-------------|
+| `LAMBDA-001` | `Drop-In` | Caps unbounded `$0.03/GB-mo` logs | Ensures Lambda functions declare an explicit Log Group with retention. |
+| `LAMBDA-002` | `Advisory` | **20% off** compute (`arm64`) | Recommends AWS Graviton2 (`arm64`) over `x86_64`. |
+| `LAMBDA-003` | `Advisory` *(opt-in)* | `$0` direct (cost attribution) | Checks required cost-allocation tags in `--preset strict`. |
+| `LAMBDA-004` | `Drop-In` | **Up to 67% off** failure retries | Flags async invocation `MaximumRetryAttempts` exceeding threshold. |
+| `LAMBDA-005` | `Drop-In` | **~60% off** `$0.50/GB` log volume | Flags overly verbose `POWERTOOLS_LOG_LEVEL` settings. |
+| `LAMBDA-006` | `Drop-In` | **~50% off** `$0.50/GB` log volume | Flags `POWERTOOLS_LOGGER_LOG_EVENT: true`. |
+| `LAMBDA-007` | `Drop-In` | **Up to 80% off** sampled debug logs | Flags `POWERTOOLS_LOGGER_SAMPLE_RATE` above threshold (`0.1`). |
+| `LAMBDA-008` | `Advisory` | `$0.045/GB` -> `$0.00/GB` NAT transfer | Flags VPC-attached Lambdas without S3/DynamoDB Gateway Endpoints in the template. |
+| `LAMBDA-009` | `Drop-In` | **~50% off** `$0.015/GB-hr` idle PC | Flags static Provisioned Concurrency without Application Auto Scaling. |
+| `CW-001` | `Drop-In` | Proportional `$0.03/GB-mo` cut | Flags Log Groups whose `RetentionInDays` exceeds threshold (`30`d default, `14`d strict). |
+| `CW-002` | `Drop-In` | Caps unbounded `$0.03/GB-mo` logs | Flags Log Groups omitting `RetentionInDays`. |
+| `CW-003` | `Advisory` | **50% off** (`$0.50` -> `$0.25/GB`) | Recommends `INFREQUENT_ACCESS` log class over `STANDARD` where supported. |
 
 ## License
 

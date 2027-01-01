@@ -1,8 +1,10 @@
+use crate::parsers::config::{classify_env_text, EnvTier};
 use crate::parsers::normalize_rule_code;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 
 const MAX_INTRINSIC_DEPTH: usize = 32;
 
@@ -177,6 +179,29 @@ impl CloudFormation {
                                 .or_insert_with(|| architecture.clone());
                         }
 
+                        // Apply MemorySize
+                        if let Some(memory_size) = global_function_settings.get("MemorySize") {
+                            properties
+                                .entry("MemorySize".to_string())
+                                .or_insert_with(|| memory_size.clone());
+                        }
+
+                        // Apply VpcConfig
+                        if let Some(vpc_config) = global_function_settings.get("VpcConfig") {
+                            properties
+                                .entry("VpcConfig".to_string())
+                                .or_insert_with(|| vpc_config.clone());
+                        }
+
+                        // Apply ProvisionedConcurrencyConfig
+                        if let Some(pcc) =
+                            global_function_settings.get("ProvisionedConcurrencyConfig")
+                        {
+                            properties
+                                .entry("ProvisionedConcurrencyConfig".to_string())
+                                .or_insert_with(|| pcc.clone());
+                        }
+
                         // Apply LoggingConfig
                         if let Some(logging_config) = global_function_settings.get("LoggingConfig")
                         {
@@ -219,8 +244,148 @@ impl CloudFormation {
                 }
             }
 
+            // 6. Apply Globals.Api defaults to AWS::Serverless::Api resources
+            if let Some(global_api_settings) = self.globals.as_ref().and_then(|g| g.api.as_ref()) {
+                for resource in resources.values_mut() {
+                    if let AWSResourceType::ServerlessApi = &resource.type_ {
+                        let properties = resource.properties.get_or_insert_with(HashMap::new);
+                        for key in [
+                            "CacheClusterEnabled",
+                            "CacheClusterSize",
+                            "EndpointConfiguration",
+                            "Auth",
+                            "Models",
+                        ] {
+                            if let Some(val) = global_api_settings.get(key) {
+                                properties
+                                    .entry(key.to_string())
+                                    .or_insert_with(|| val.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 7. Apply Globals.SimpleTable defaults to AWS::Serverless::SimpleTable resources
+            if let Some(global_table_settings) =
+                self.globals.as_ref().and_then(|g| g.simple_table.as_ref())
+            {
+                for resource in resources.values_mut() {
+                    if let AWSResourceType::ServerlessSimpleTable = &resource.type_ {
+                        let properties = resource.properties.get_or_insert_with(HashMap::new);
+                        for key in ["ProvisionedThroughput", "SSESpecification"] {
+                            if let Some(val) = global_table_settings.get(key) {
+                                properties
+                                    .entry(key.to_string())
+                                    .or_insert_with(|| val.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
             self.resources = Some(resources);
         }
+    }
+
+    /// Infers the effective environment name and `EnvTier` (`Prod` vs `NonProd`) for a resolved template.
+    /// Defaults conservatively to `EnvTier::Prod` when no non-prod indicator is found.
+    pub fn resolve_environment_context(
+        &self,
+        env_key: &str,
+        explicit_env_flag: bool,
+        samconfig: Option<&SamConfig>,
+        template_path: &Path,
+    ) -> (String, EnvTier) {
+        // 1. Direct match on `-e` or `samconfig.toml` section key
+        if let Some((tier, _)) = classify_env_text(env_key) {
+            return (env_key.to_string(), tier);
+        }
+
+        // 2. Match on `samconfig.toml` stack_name for this section
+        if let Some(sc) = samconfig {
+            if let Some(section) = sc.environments.get(env_key) {
+                let stack_name = section
+                    .deploy
+                    .as_ref()
+                    .and_then(|d| d.parameters.as_ref())
+                    .and_then(|p| p.stack_name.as_deref())
+                    .or_else(|| {
+                        section
+                            .global
+                            .as_ref()
+                            .and_then(|g| g.parameters.as_ref())
+                            .and_then(|p| p.stack_name.as_deref())
+                    });
+                if let Some(sn) = stack_name {
+                    if let Some((tier, _)) = classify_env_text(sn) {
+                        return (env_key.to_string(), tier);
+                    }
+                }
+            }
+        }
+
+        // 3. Match on CDK stack filename stem (`*.template.json`) or `aws:cdk:path` stack root
+        let file_name = template_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let is_cdk_file = file_name.ends_with(".template.json");
+
+        if is_cdk_file {
+            let stem = strip_template_extensions(&file_name);
+            if let Some((tier, inferred_label)) = classify_env_text(stem) {
+                let label = if !explicit_env_flag && samconfig.is_none() && env_key == "default" {
+                    inferred_label
+                } else {
+                    env_key.to_string()
+                };
+                return (label, tier);
+            }
+        }
+
+        if let Some(resources) = &self.resources {
+            for res in resources.values() {
+                if let Some(cdk_path) = &res.cdk_path {
+                    let stack_root = cdk_path.split('/').next().unwrap_or(cdk_path);
+                    if let Some((tier, inferred_label)) = classify_env_text(stack_root) {
+                        let label =
+                            if !explicit_env_flag && samconfig.is_none() && env_key == "default" {
+                                inferred_label
+                            } else {
+                                env_key.to_string()
+                            };
+                        return (label, tier);
+                    }
+                }
+            }
+        }
+
+        // 4. Match on resolved environment/stage template Parameters
+        if let Some(params) = &self.parameters {
+            for (param_name, param) in params {
+                let lower = param_name.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "env"
+                        | "environment"
+                        | "stage"
+                        | "stagename"
+                        | "appenv"
+                        | "deployenv"
+                        | "deploymentstage"
+                ) {
+                    if let Some(default_val) = param.default.as_ref().and_then(value_as_string) {
+                        if let Some((tier, _)) = classify_env_text(&default_val) {
+                            return (env_key.to_string(), tier);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Conservative fallback: assume Prod safety constraints when unclassified
+        (env_key.to_string(), EnvTier::Prod)
     }
 
     pub fn apply_conditions(&mut self) {
@@ -807,15 +972,58 @@ impl Resource {
     }
 }
 
-#[derive(Debug, Serialize)]
+fn strip_template_extensions(file_name: &str) -> &str {
+    for suffix in [
+        ".template.json",
+        ".template.yaml",
+        ".template.yml",
+        ".yaml",
+        ".yml",
+        ".json",
+        ".template",
+    ] {
+        if let Some(stripped) = file_name.strip_suffix(suffix) {
+            return stripped;
+        }
+    }
+    file_name
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub enum AWSResourceType {
     LambdaFunction,
     LambdaServerlessFunction,
     LambdaEventInvokeConfig,
     EC2VPCEndpoint,
+    EC2NatGateway,
+    EC2Subnet,
+    EC2Volume,
+    EC2LaunchTemplate,
+    EC2Instance,
+    AutoScalingLaunchConfiguration,
     ApplicationAutoScalingScalableTarget,
     CloudWatch,
     CustomLogRetention,
+    RDSDBCluster,
+    RDSDBInstance,
+    RDSDBProxy,
+    RDSDBProxyTargetGroup,
+    DynamoDBTable,
+    DynamoDBGlobalTable,
+    ServerlessSimpleTable,
+    ApiGatewayRestApi,
+    ServerlessApi,
+    ApiGatewayStage,
+    ApiGatewayDeployment,
+    ApiGatewayMethod,
+    ApiGatewayUsagePlan,
+    ApiGatewayApiKey,
+    ApiGatewayRequestValidator,
+    WAFWebACLAssociation,
+    S3Bucket,
+    SecretsManagerSecret,
+    SecretsManagerRotationSchedule,
+    SecretsManagerResourcePolicy,
     Unknown(String),
 }
 
@@ -830,11 +1038,39 @@ impl<'de> Deserialize<'de> for AWSResourceType {
             "AWS::SERVERLESS::FUNCTION" => Self::LambdaServerlessFunction,
             "AWS::LAMBDA::EVENTINVOKECONFIG" => Self::LambdaEventInvokeConfig,
             "AWS::EC2::VPCENDPOINT" => Self::EC2VPCEndpoint,
+            "AWS::EC2::NATGATEWAY" => Self::EC2NatGateway,
+            "AWS::EC2::SUBNET" => Self::EC2Subnet,
+            "AWS::EC2::VOLUME" => Self::EC2Volume,
+            "AWS::EC2::LAUNCHTEMPLATE" => Self::EC2LaunchTemplate,
+            "AWS::EC2::INSTANCE" => Self::EC2Instance,
+            "AWS::AUTOSCALING::LAUNCHCONFIGURATION" => Self::AutoScalingLaunchConfiguration,
             "AWS::APPLICATIONAUTOSCALING::SCALABLETARGET" => {
                 Self::ApplicationAutoScalingScalableTarget
             }
             "AWS::LOGS::LOGGROUP" => Self::CloudWatch,
             "CUSTOM::LOGRETENTION" => Self::CustomLogRetention,
+            "AWS::RDS::DBCLUSTER" => Self::RDSDBCluster,
+            "AWS::RDS::DBINSTANCE" => Self::RDSDBInstance,
+            "AWS::RDS::DBPROXY" => Self::RDSDBProxy,
+            "AWS::RDS::DBPROXYTARGETGROUP" => Self::RDSDBProxyTargetGroup,
+            "AWS::DYNAMODB::TABLE" => Self::DynamoDBTable,
+            "AWS::DYNAMODB::GLOBALTABLE" => Self::DynamoDBGlobalTable,
+            "AWS::SERVERLESS::SIMPLETABLE" => Self::ServerlessSimpleTable,
+            "AWS::APIGATEWAY::RESTAPI" => Self::ApiGatewayRestApi,
+            "AWS::SERVERLESS::API" => Self::ServerlessApi,
+            "AWS::APIGATEWAY::STAGE" => Self::ApiGatewayStage,
+            "AWS::APIGATEWAY::DEPLOYMENT" => Self::ApiGatewayDeployment,
+            "AWS::APIGATEWAY::METHOD" => Self::ApiGatewayMethod,
+            "AWS::APIGATEWAY::USAGEPLAN" => Self::ApiGatewayUsagePlan,
+            "AWS::APIGATEWAY::APIKEY" => Self::ApiGatewayApiKey,
+            "AWS::APIGATEWAY::REQUESTVALIDATOR" => Self::ApiGatewayRequestValidator,
+            "AWS::WAFV2::WEBACLASSOCIATION" | "AWS::WAFREGIONAL::WEBACLASSOCIATION" => {
+                Self::WAFWebACLAssociation
+            }
+            "AWS::S3::BUCKET" => Self::S3Bucket,
+            "AWS::SECRETSMANAGER::SECRET" => Self::SecretsManagerSecret,
+            "AWS::SECRETSMANAGER::ROTATIONSCHEDULE" => Self::SecretsManagerRotationSchedule,
+            "AWS::SECRETSMANAGER::RESOURCEPOLICY" => Self::SecretsManagerResourcePolicy,
             _ => Self::Unknown(cfn_type),
         };
         Ok(resource_type)

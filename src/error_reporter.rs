@@ -1,13 +1,17 @@
-use crate::rules::violations::Violation;
+use crate::parsers::config::{ConfidenceTier, EnvTier, Preset, UsageTier};
+use crate::rules::violations::{round_cents, Remediation, Violation};
 use askama::Template;
+use indexmap::IndexMap;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub struct ErrorReporter {
     errors: Vec<ErrorDetail>,
     current_file_path: String,
     current_environment: String,
-    scanned_environments: HashSet<String>,
+    current_env_tier: EnvTier,
+    scanned_environments: IndexMap<String, EnvTier>,
+    usage_tier: Option<UsageTier>,
 }
 
 #[derive(Debug)]
@@ -18,6 +22,7 @@ pub struct ErrorDetail {
     pub file_path: String,
     pub line: Option<usize>,
     pub environment: String,
+    pub environment_tier: EnvTier,
 }
 
 impl ErrorDetail {
@@ -28,6 +33,7 @@ impl ErrorDetail {
         file_path: String,
         line: Option<usize>,
         environment: String,
+        environment_tier: EnvTier,
     ) -> Self {
         Self {
             violation,
@@ -36,6 +42,7 @@ impl ErrorDetail {
             file_path,
             line,
             environment,
+            environment_tier,
         }
     }
 
@@ -44,18 +51,91 @@ impl ErrorDetail {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct JsonReport {
+    pub summary: JsonExecutiveSummary,
+    pub findings: Vec<JsonFinding>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonExecutiveSummary {
+    pub total_findings: usize,
+    pub drop_in_findings: usize,
+    pub advisory_findings: usize,
+    pub total_fixed_monthly_savings_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_estimated_usage_monthly_savings_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_tier: Option<UsageTier>,
+    pub environments: Vec<JsonEnvironmentSummary>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonEnvironmentSummary {
+    pub environment: String,
+    pub environment_tier: EnvTier,
+    pub total_findings: usize,
+    pub drop_in_findings: usize,
+    pub advisory_findings: usize,
+    pub fixed_monthly_savings_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_usage_monthly_savings_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_rate_reduction_percent: Option<f64>,
+    pub rate_reductions: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonFinding {
+    pub code: String,
+    pub title: String,
+    pub confidence_tier: ConfidenceTier,
+    pub environment: String,
+    pub environment_tier: EnvTier,
+    pub resource: String,
+    pub resource_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cdk_path: Option<String>,
+    pub file: String,
+    pub line: Option<usize>,
+    pub message: String,
+    pub fixed_monthly_savings_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_usage_monthly_savings_usd: Option<f64>,
+    pub rate_reduction_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_rate_delta: Option<String>,
+    pub pricing_explanation: String,
+    pub safety_checks: Vec<String>,
+    pub remediation: Remediation,
+}
+
 #[derive(Template)]
 #[template(path = "report.html")]
 struct ReportTemplate {
     generated_at: String,
     total_issues: usize,
+    total_drop_in: usize,
+    total_advisory: usize,
+    total_fixed_usd: String,
+    has_usage_tier: bool,
+    usage_tier_label: String,
+    total_est_usage_usd: String,
     environments: Vec<EnvironmentView>,
 }
 
 struct EnvironmentView {
     name: String,
-    resources: Vec<ResourceGroupView>,
+    tier_label: String,
+    is_non_prod: bool,
     total_issues: usize,
+    drop_in_count: usize,
+    advisory_count: usize,
+    fixed_usd: String,
+    est_usage_usd: String,
+    max_rate_pct: String,
+    rate_reductions: Vec<String>,
+    resources: Vec<ResourceGroupView>,
 }
 
 struct ResourceGroupView {
@@ -65,7 +145,18 @@ struct ResourceGroupView {
 
 struct ViolationView {
     code: String,
+    title: String,
+    is_drop_in: bool,
+    confidence_label: String,
+    savings_badge: String,
     message: String,
+    pricing_explanation: String,
+    safety_checks: Vec<String>,
+    remediation_summary: String,
+    before_yaml: String,
+    after_yaml: String,
+    cdk_hint: String,
+    show_cdk_hint: bool,
     file: String,
     line: Option<usize>,
 }
@@ -76,17 +167,26 @@ impl ErrorReporter {
             errors: Vec::new(),
             current_file_path: file_path.to_string(),
             current_environment: "default".to_string(),
-            scanned_environments: HashSet::new(),
+            current_env_tier: EnvTier::Prod,
+            scanned_environments: IndexMap::new(),
+            usage_tier: None,
         }
+    }
+
+    pub fn with_usage_tier(mut self, usage_tier: Option<UsageTier>) -> Self {
+        self.usage_tier = usage_tier;
+        self
     }
 
     pub fn set_current_file(&mut self, file_path: &str) {
         self.current_file_path = file_path.to_string();
     }
 
-    pub fn set_current_environment(&mut self, environment: &str) {
+    pub fn set_current_environment(&mut self, environment: &str, tier: EnvTier) {
         self.current_environment = environment.to_string();
-        self.scanned_environments.insert(environment.to_string());
+        self.current_env_tier = tier;
+        self.scanned_environments
+            .insert(environment.to_string(), tier);
     }
 
     pub fn add_error(
@@ -97,7 +197,8 @@ impl ErrorReporter {
         line: Option<usize>,
     ) {
         self.scanned_environments
-            .insert(self.current_environment.clone());
+            .entry(self.current_environment.clone())
+            .or_insert(self.current_env_tier);
         let error_detail = ErrorDetail::new(
             violation,
             resource_name.to_string(),
@@ -105,35 +206,252 @@ impl ErrorReporter {
             self.current_file_path.clone(),
             line,
             self.current_environment.clone(),
+            self.current_env_tier,
         );
         self.errors.push(error_detail);
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.errors.len()
+    }
+
+    #[cfg(test)]
+    pub fn findings(&self) -> &[ErrorDetail] {
+        &self.errors
     }
 
     pub fn has_errors(&self) -> bool {
         !self.errors.is_empty()
     }
 
-    pub fn render_errors(&self) -> String {
-        self.errors
+    /// Determines whether findings should cause a non-zero CI exit code under `preset`.
+    /// - `Minimal` / `Recommended`: only `DropIn` findings fail CI; `Advisory` findings are non-blocking.
+    /// - `Strict`: both `DropIn` and `Advisory` findings fail CI.
+    pub fn has_blocking_errors(&self, preset: Preset) -> bool {
+        match preset {
+            Preset::Strict => !self.errors.is_empty(),
+            Preset::Minimal | Preset::Recommended => self
+                .errors
+                .iter()
+                .any(|e| e.violation.confidence_tier() == ConfidenceTier::DropIn),
+        }
+    }
+
+    pub fn total_fixed_savings_usd(&self) -> f64 {
+        round_cents(
+            self.errors
+                .iter()
+                .filter_map(|e| e.violation.fixed_monthly_savings_usd())
+                .sum(),
+        )
+    }
+
+    pub fn total_estimated_usage_savings_usd(&self) -> Option<f64> {
+        self.usage_tier.map(|tier| {
+            round_cents(
+                self.errors
+                    .iter()
+                    .filter_map(|e| e.violation.estimated_usage_savings_usd(Some(tier)))
+                    .sum(),
+            )
+        })
+    }
+
+    fn ordered_environments(&self) -> Vec<(String, EnvTier)> {
+        let mut envs: Vec<(String, EnvTier)> = if self.scanned_environments.is_empty() {
+            vec![(self.current_environment.clone(), self.current_env_tier)]
+        } else {
+            self.scanned_environments
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect()
+        };
+        envs.sort_by(|a, b| a.0.cmp(&b.0));
+        envs
+    }
+
+    fn build_executive_summary(&self) -> JsonExecutiveSummary {
+        let envs = self.ordered_environments();
+        let mut env_summaries = Vec::with_capacity(envs.len());
+
+        for (env_name, env_tier) in envs {
+            let env_errors: Vec<&ErrorDetail> = self
+                .errors
+                .iter()
+                .filter(|e| e.environment == env_name)
+                .collect();
+
+            let drop_in_findings = env_errors
+                .iter()
+                .filter(|e| e.violation.confidence_tier() == ConfidenceTier::DropIn)
+                .count();
+            let advisory_findings = env_errors.len() - drop_in_findings;
+
+            let fixed_monthly_savings_usd = round_cents(
+                env_errors
+                    .iter()
+                    .filter_map(|e| e.violation.fixed_monthly_savings_usd())
+                    .sum(),
+            );
+
+            let estimated_usage_monthly_savings_usd = self.usage_tier.map(|tier| {
+                round_cents(
+                    env_errors
+                        .iter()
+                        .filter_map(|e| e.violation.estimated_usage_savings_usd(Some(tier)))
+                        .sum(),
+                )
+            });
+
+            let max_rate_reduction_percent = env_errors
+                .iter()
+                .filter(|e| e.violation.fixed_monthly_savings_usd().is_none())
+                .filter_map(|e| e.violation.rate_reduction_percent())
+                .fold(None, |acc: Option<f64>, val| {
+                    Some(acc.map_or(val, |curr| curr.max(val)))
+                });
+
+            let mut rate_reductions = Vec::new();
+            for err in &env_errors {
+                if err.violation.fixed_monthly_savings_usd().is_none() {
+                    if let Some(pct) = err.violation.rate_reduction_percent() {
+                        let line = match err.violation.unit_rate_delta() {
+                            Some(delta) => {
+                                format!("{}: {:.0}% ({})", err.violation.code(), pct, delta)
+                            }
+                            None => format!("{}: {:.0}%", err.violation.code(), pct),
+                        };
+                        if !rate_reductions.contains(&line) {
+                            rate_reductions.push(line);
+                        }
+                    }
+                }
+            }
+
+            env_summaries.push(JsonEnvironmentSummary {
+                environment: env_name,
+                environment_tier: env_tier,
+                total_findings: env_errors.len(),
+                drop_in_findings,
+                advisory_findings,
+                fixed_monthly_savings_usd,
+                estimated_usage_monthly_savings_usd,
+                max_rate_reduction_percent,
+                rate_reductions,
+            });
+        }
+
+        let drop_in_total = self
+            .errors
+            .iter()
+            .filter(|e| e.violation.confidence_tier() == ConfidenceTier::DropIn)
+            .count();
+
+        JsonExecutiveSummary {
+            total_findings: self.errors.len(),
+            drop_in_findings: drop_in_total,
+            advisory_findings: self.errors.len() - drop_in_total,
+            total_fixed_monthly_savings_usd: self.total_fixed_savings_usd(),
+            total_estimated_usage_monthly_savings_usd: self.total_estimated_usage_savings_usd(),
+            usage_tier: self.usage_tier,
+            environments: env_summaries,
+        }
+    }
+
+    pub fn render_text(&self) -> String {
+        let summary = self.build_executive_summary();
+        let mut out = String::new();
+
+        out.push_str("=== Cloud Cost Saver (ccs) — Executive Savings Summary ===\n");
+        if summary.total_findings == 0 {
+            out.push_str(&format!(
+                "No cost optimization findings across {} environment(s).\n",
+                summary.environments.len()
+            ));
+            return out;
+        }
+
+        for env in &summary.environments {
+            let usage_part = match (env.estimated_usage_monthly_savings_usd, self.usage_tier) {
+                (Some(est), Some(tier)) if est > 0.0 => {
+                    format!(" + ~${:.2}/mo est. usage ({})", est, tier.as_str())
+                }
+                _ => String::new(),
+            };
+            let rate_part = match env.max_rate_reduction_percent {
+                Some(max_pct) => format!(" | up to {:.0}% variable rate cuts", max_pct),
+                None => String::new(),
+            };
+            out.push_str(&format!(
+                "  Env '{}' [{}]: ~${:.2}/mo fixed{}{} | {} finding(s) ({} drop-in, {} advisory)\n",
+                env.environment,
+                env.environment_tier.as_str(),
+                env.fixed_monthly_savings_usd,
+                usage_part,
+                rate_part,
+                env.total_findings,
+                env.drop_in_findings,
+                env.advisory_findings
+            ));
+        }
+
+        let total_usage_str = match (
+            summary.total_estimated_usage_monthly_savings_usd,
+            self.usage_tier,
+        ) {
+            (Some(est), Some(tier)) if est > 0.0 => {
+                format!(" + ~${:.2}/mo est. usage @ {}", est, tier.as_str())
+            }
+            _ => String::new(),
+        };
+        out.push_str(&format!(
+            "Total Savings: ~${:.2}/mo fixed{} ({} drop-in CI-blocking, {} advisory)\n\n",
+            summary.total_fixed_monthly_savings_usd,
+            total_usage_str,
+            summary.drop_in_findings,
+            summary.advisory_findings
+        ));
+
+        let findings_block = self
+            .errors
             .iter()
             .map(|e| {
                 let span_info = match e.line {
                     Some(line) => format!("{}:{}", e.file_path, line),
                     None => e.file_path.clone(),
                 };
-                format!(
-                    "{}:{}:{}\n{}\n",
+                let rem = e.violation.remediation();
+                let mut block = format!(
+                    "[{}] {} | {} [{}] | {}\n  Location: {}\n  Savings:  {}\n  Issue:    {}\n  Fix:      {}",
+                    e.violation.confidence_tier().badge_label(),
                     e.violation.code(),
+                    e.environment,
+                    e.environment_tier.as_str(),
                     e.display_resource(),
-                    e.violation.message(),
                     span_info,
-                )
+                    e.violation.savings_badge(self.usage_tier),
+                    e.violation.message(),
+                    rem.summary,
+                );
+                if e.cdk_path.is_some() && !rem.cdk_hint.is_empty() {
+                    block.push_str(&format!("\n  CDK Hint: {}", rem.cdk_hint));
+                }
+                let checks = e.violation.safety_checks();
+                if let Some(first_check) = checks.first() {
+                    block.push_str(&format!("\n  Precheck: {}", first_check));
+                }
+                block
             })
             .collect::<Vec<String>>()
-            .join("\n")
+            .join("\n\n");
+
+        out.push_str(&findings_block);
+        out
     }
 
     pub fn render_html(&self) -> String {
+        let summary = self.build_executive_summary();
         let mut env_map: HashMap<String, HashMap<String, Vec<&ErrorDetail>>> = HashMap::new();
 
         for error in &self.errors {
@@ -145,26 +463,41 @@ impl ErrorReporter {
                 .push(error);
         }
 
-        let env_names: Vec<String> = if self.scanned_environments.is_empty() {
-            vec![self.current_environment.clone()]
-        } else {
-            self.scanned_environments.iter().cloned().collect()
-        };
-
-        let mut environments: Vec<EnvironmentView> = env_names
-            .into_iter()
-            .map(|env_name| {
-                let resource_map = env_map.remove(&env_name).unwrap_or_default();
+        let environments: Vec<EnvironmentView> = summary
+            .environments
+            .iter()
+            .map(|env_sum| {
+                let resource_map = env_map.remove(&env_sum.environment).unwrap_or_default();
                 let mut resources: Vec<ResourceGroupView> = resource_map
                     .into_iter()
                     .map(|(res_name, errors)| {
                         let mut violations: Vec<ViolationView> = errors
                             .into_iter()
-                            .map(|e| ViolationView {
-                                code: e.violation.code(),
-                                message: e.violation.message(),
-                                file: e.file_path.clone(),
-                                line: e.line,
+                            .map(|e| {
+                                let rem = e.violation.remediation();
+                                let is_drop_in =
+                                    e.violation.confidence_tier() == ConfidenceTier::DropIn;
+                                ViolationView {
+                                    code: e.violation.code(),
+                                    title: e.violation.title().to_string(),
+                                    is_drop_in,
+                                    confidence_label: if is_drop_in {
+                                        "Drop-In Win".to_string()
+                                    } else {
+                                        "Architecture Advisory".to_string()
+                                    },
+                                    savings_badge: e.violation.savings_badge(self.usage_tier),
+                                    message: e.violation.message(),
+                                    pricing_explanation: e.violation.pricing_explanation(),
+                                    safety_checks: e.violation.safety_checks(),
+                                    remediation_summary: rem.summary,
+                                    before_yaml: rem.before_yaml,
+                                    after_yaml: rem.after_yaml,
+                                    show_cdk_hint: e.cdk_path.is_some() && !rem.cdk_hint.is_empty(),
+                                    cdk_hint: rem.cdk_hint,
+                                    file: e.file_path.clone(),
+                                    line: e.line,
+                                }
                             })
                             .collect();
 
@@ -179,21 +512,45 @@ impl ErrorReporter {
 
                 resources.sort_by(|a, b| a.name.cmp(&b.name));
 
-                let total_issues = resources.iter().map(|r| r.violations.len()).sum();
-
                 EnvironmentView {
-                    name: env_name,
+                    name: env_sum.environment.clone(),
+                    tier_label: env_sum.environment_tier.as_str().to_string(),
+                    is_non_prod: env_sum.environment_tier.is_non_prod(),
+                    total_issues: env_sum.total_findings,
+                    drop_in_count: env_sum.drop_in_findings,
+                    advisory_count: env_sum.advisory_findings,
+                    fixed_usd: format!("${:.2}/mo", env_sum.fixed_monthly_savings_usd),
+                    est_usage_usd: format!(
+                        "${:.2}/mo",
+                        env_sum.estimated_usage_monthly_savings_usd.unwrap_or(0.0)
+                    ),
+                    max_rate_pct: env_sum
+                        .max_rate_reduction_percent
+                        .map(|p| format!("up to {:.0}%", p))
+                        .unwrap_or_else(|| "—".to_string()),
+                    rate_reductions: env_sum.rate_reductions.clone(),
                     resources,
-                    total_issues,
                 }
             })
             .collect();
 
-        environments.sort_by(|a, b| a.name.cmp(&b.name));
-
         let template = ReportTemplate {
             generated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            total_issues: self.errors.len(),
+            total_issues: summary.total_findings,
+            total_drop_in: summary.drop_in_findings,
+            total_advisory: summary.advisory_findings,
+            total_fixed_usd: format!("${:.2}/mo", summary.total_fixed_monthly_savings_usd),
+            has_usage_tier: self.usage_tier.is_some(),
+            usage_tier_label: self
+                .usage_tier
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_default(),
+            total_est_usage_usd: format!(
+                "${:.2}/mo",
+                summary
+                    .total_estimated_usage_monthly_savings_usd
+                    .unwrap_or(0.0)
+            ),
             environments,
         };
 
@@ -203,32 +560,36 @@ impl ErrorReporter {
     }
 
     pub fn render_json(&self) -> String {
-        #[derive(Serialize)]
-        struct JsonErrorDetail {
-            code: String,
-            message: String,
-            resource: String,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            cdk_path: Option<String>,
-            environment: String,
-            file: String,
-            line: Option<usize>,
-        }
-
-        let json_errors: Vec<JsonErrorDetail> = self
+        let summary = self.build_executive_summary();
+        let findings: Vec<JsonFinding> = self
             .errors
             .iter()
-            .map(|e| JsonErrorDetail {
+            .map(|e| JsonFinding {
                 code: e.violation.code(),
-                message: e.violation.message(),
-                resource: e.display_resource().to_string(),
-                cdk_path: e.cdk_path.clone(),
+                title: e.violation.title().to_string(),
+                confidence_tier: e.violation.confidence_tier(),
                 environment: e.environment.clone(),
+                environment_tier: e.environment_tier,
+                resource: e.display_resource().to_string(),
+                resource_id: e.resource_name.clone(),
+                cdk_path: e.cdk_path.clone(),
                 file: e.file_path.clone(),
                 line: e.line,
+                message: e.violation.message(),
+                fixed_monthly_savings_usd: e.violation.fixed_monthly_savings_usd(),
+                estimated_usage_monthly_savings_usd: e
+                    .violation
+                    .estimated_usage_savings_usd(self.usage_tier),
+                rate_reduction_percent: e.violation.rate_reduction_percent(),
+                unit_rate_delta: e.violation.unit_rate_delta(),
+                pricing_explanation: e.violation.pricing_explanation(),
+                safety_checks: e.violation.safety_checks(),
+                remediation: e.violation.remediation(),
             })
             .collect();
 
-        serde_json::to_string_pretty(&json_errors).unwrap_or_else(|_| "[]".to_string())
+        let report = JsonReport { summary, findings };
+        serde_json::to_string_pretty(&report)
+            .unwrap_or_else(|_| "{\"summary\":{},\"findings\":[]}".to_string())
     }
 }

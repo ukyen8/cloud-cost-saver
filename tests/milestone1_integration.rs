@@ -146,13 +146,17 @@ fn test_cdk_out_multi_stack_scan_and_cdk_paths() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let findings: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    // In v0.5.0 `recommended`, both Drop-In (LAMBDA-001, CW-002) and Advisory (LAMBDA-002, CW-003) are surfaced
     assert_eq!(
         findings.len(),
-        2,
-        "Expected 2 findings, got: {:?}",
+        4,
+        "Expected 4 findings (2 drop-in + 2 advisory), got: {:?}",
         findings
     );
+    assert_eq!(report["summary"]["drop_in_findings"], 2);
+    assert_eq!(report["summary"]["advisory_findings"], 2);
 
     // Finding 1: ApiStack/OrdersHandler/Resource -> LAMBDA-001 on exact 1-based line 3
     let f1 = findings
@@ -199,7 +203,7 @@ Resources:
 "#;
     fs::write(&template_path, template).unwrap();
 
-    // Default preset is `recommended`: LAMBDA-001 enabled, LAMBDA-002 & LAMBDA-003 disabled
+    // Default preset is `recommended`: LAMBDA-001 (drop-in) & LAMBDA-002 (advisory) enabled; LAMBDA-003 ($0 tag governance) disabled
     let out_rec = ccs_bin()
         .args([
             "scan",
@@ -212,14 +216,41 @@ Resources:
         .unwrap();
     assert!(
         !out_rec.status.success(),
-        "Violations should fail without --no-fail"
+        "Drop-in violations should fail without --no-fail"
     );
-    let rec_findings: Vec<Value> = serde_json::from_slice(&out_rec.stdout).unwrap();
-    let rec_codes: Vec<&str> = rec_findings
+    let rec_report: Value = serde_json::from_slice(&out_rec.stdout).unwrap();
+    let mut rec_codes: Vec<&str> = rec_report["findings"]
+        .as_array()
+        .unwrap()
         .iter()
         .map(|f| f["code"].as_str().unwrap())
         .collect();
-    assert_eq!(rec_codes, vec!["LAMBDA-001"]);
+    rec_codes.sort();
+    assert_eq!(rec_codes, vec!["LAMBDA-001", "LAMBDA-002"]);
+
+    // Minimal preset enables Drop-In rules only (LAMBDA-001), omitting advisories (LAMBDA-002) and tag governance (LAMBDA-003)
+    let out_min = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            template_path.to_str().unwrap(),
+            "--preset",
+            "minimal",
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert!(out_min.status.success());
+    let min_report: Value = serde_json::from_slice(&out_min.stdout).unwrap();
+    let min_codes: Vec<&str> = min_report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(min_codes, vec!["LAMBDA-001"]);
 
     // Strict preset enables LAMBDA-001, LAMBDA-002, LAMBDA-003
     let out_strict = ccs_bin()
@@ -236,15 +267,17 @@ Resources:
         .output()
         .unwrap();
     assert!(out_strict.status.success());
-    let strict_findings: Vec<Value> = serde_json::from_slice(&out_strict.stdout).unwrap();
-    let mut strict_codes: Vec<&str> = strict_findings
+    let strict_report: Value = serde_json::from_slice(&out_strict.stdout).unwrap();
+    let mut strict_codes: Vec<&str> = strict_report["findings"]
+        .as_array()
+        .unwrap()
         .iter()
         .map(|f| f["code"].as_str().unwrap())
         .collect();
     strict_codes.sort();
     assert_eq!(strict_codes, vec!["LAMBDA-001", "LAMBDA-002", "LAMBDA-003"]);
 
-    // --ignore LAMBDA-001,LAMBDA-002 --ignore LAMBDA-003 -> 0 findings -> valid empty JSON `[]` and exit 0
+    // --ignore LAMBDA-001,LAMBDA-002 --ignore LAMBDA-003 -> 0 findings -> exit 0
     let out_ignored = ccs_bin()
         .args([
             "scan",
@@ -262,8 +295,8 @@ Resources:
         .output()
         .unwrap();
     assert!(out_ignored.status.success());
-    let ignored_findings: Vec<Value> = serde_json::from_slice(&out_ignored.stdout).unwrap();
-    assert!(ignored_findings.is_empty());
+    let ignored_report: Value = serde_json::from_slice(&out_ignored.stdout).unwrap();
+    assert!(ignored_report["findings"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -327,7 +360,8 @@ Resources:
         .unwrap();
     assert!(out.status.success());
 
-    let findings: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 1, "Got unexpected findings: {:?}", findings);
     assert_eq!(findings[0]["code"], "CW-001");
     assert_eq!(findings[0]["resource"], "UnsuppressedLogGroup");
@@ -404,14 +438,15 @@ Resources:
         .unwrap();
     assert!(out.status.success());
 
-    let findings: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
     assert_eq!(
         findings.len(),
         2,
         "Expected 2 findings, got: {:?}",
         findings
     );
-    for f in &findings {
+    for f in findings {
         assert_eq!(f["resource"], "UntaggedLambdaMissingLogGroup");
     }
     let mut codes: Vec<&str> = findings
@@ -519,7 +554,8 @@ resolve_s3 = true
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let findings: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
 
     let dev_codes: Vec<(&str, &str)> = findings
         .iter()
@@ -632,7 +668,8 @@ fn test_cfn_event_invoke_config_omission_and_html_report() {
         .output()
         .unwrap();
     assert!(out_json.status.success());
-    let findings: Vec<Value> = serde_json::from_slice(&out_json.stdout).unwrap();
+    let report: Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0]["code"], "LAMBDA-004");
     assert_eq!(
@@ -687,8 +724,11 @@ Resources:
         .output()
         .unwrap();
     assert!(out.status.success());
-    let findings: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(findings.is_empty());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    // LAMBDA-001 is suppressed across the file; only non-blocking advisory LAMBDA-002 remains (and exit status is 0)
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["code"], "LAMBDA-002");
 
     // Template-level Metadata.ccs.ignore in JSON
     let json_path = dir.path().join("stack.template.json");
@@ -721,6 +761,6 @@ Resources:
         .output()
         .unwrap();
     assert!(out_json.status.success());
-    let json_findings: Vec<Value> = serde_json::from_slice(&out_json.stdout).unwrap();
-    assert!(json_findings.is_empty());
+    let json_report: Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert!(json_report["findings"].as_array().unwrap().is_empty());
 }

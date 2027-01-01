@@ -1,0 +1,97 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Showcase template for v0.5.0 fixed $/mo and unit-rate % FinOps rules
+
+Resources:
+  # VPC-001: 3-AZ NAT Gateways (~$98.55/mo in non-prod; ~$65.70/mo redundant in prod)
+  PublicNatAz1:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      SubnetId: subnet-az1
+      AllocationId: eipalloc-1
+  PublicNatAz2:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      SubnetId: subnet-az2
+      AllocationId: eipalloc-2
+  PublicNatAz3:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      SubnetId: subnet-az3
+      AllocationId: eipalloc-3
+
+  # VPC-002: Interface VPC Endpoint across 2 AZs (~$14.60/mo in non-prod)
+  SqsInterfaceEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      ServiceName: com.amazonaws.us-east-1.sqs
+      SubnetIds:
+        - subnet-az1
+        - subnet-az2
+
+  # RDS-001: Aurora Serverless v2 MinCapacity 0.5 ACU (~$43.80/mo idle floor in non-prod)
+  AnalyticsAuroraCluster:
+    Type: AWS::RDS::DBCluster
+    Properties:
+      Engine: aurora-postgresql
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: 0.5
+        MaxCapacity: 8
+
+  # RDS-002: Multi-AZ RDS db.t3.medium (~$49.64/mo standby surcharge in non-prod)
+  OrdersPostgresInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      Engine: postgres
+      DBInstanceClass: db.t3.medium
+      MultiAZ: true
+
+  # DDB-001 (~$2.85/mo fixed) + DDB-002 (GSI Projection ALL) + DDB-003 (PITR in non-prod)
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      GlobalSecondaryIndexes:
+        - IndexName: ByCustomer
+          Projection:
+            ProjectionType: ALL
+
+  # APIGW-001 (~71% cheaper HTTP API) + APIGW-002 (~$14.60/mo 0.5 GB cache in non-prod)
+  OrdersRestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: orders-rest-api
+
+  OrdersApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      StageName: v1
+      RestApiId: external-cached-api
+      CacheClusterEnabled: true
+      CacheClusterSize: "0.5"
+
+  # S3-001: Versioned bucket missing NoncurrentVersionExpiration & AbortIncompleteMultipartUpload
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+
+  # EBS-001: 200 GB gp2 volume (~$4.00/mo fixed drop-in savings to gp3)
+  WorkerDataVolume:
+    Type: AWS::EC2::Volume
+    Properties:
+      AvailabilityZone: us-east-1a
+      Size: 200
+      VolumeType: gp2
+
+  # SEC-001: Non-rotating secret (~$0.40/mo -> $0.00/mo on SSM Parameter Store)
+  ThirdPartyApiSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: /orders/stripe-api-key

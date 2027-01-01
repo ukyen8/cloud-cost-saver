@@ -4,18 +4,24 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CloudSaver Report</title>
+    <title>Cloud Cost Saver (ccs) — FinOps Report</title>
     <style>
         :root {
-            --primary-color: #0366d6;
+            --primary-color: #0969da;
             --bg-color: #f6f8fa;
             --card-bg: #ffffff;
-            --border-color: #e1e4e8;
-            --text-color: #24292e;
-            --subtext-color: #586069;
+            --border-color: #d0d7de;
+            --text-color: #1f2328;
+            --subtext-color: #57606a;
             --code-bg: #f6f8fa;
-            --error-bg: #ffeef0;
-            --error-text: #b31d28;
+            --dropin-bg: #dafbe1;
+            --dropin-text: #1a7f37;
+            --advisory-bg: #fff8c5;
+            --advisory-text: #9a6700;
+            --savings-bg: #ddf4ff;
+            --savings-text: #0969da;
+            --rule-bg: #ffebe9;
+            --rule-text: #cf222e;
         }
 
         body {
@@ -29,12 +35,12 @@
 
         .header {
             text-align: center;
-            margin-bottom: 2rem;
+            margin-bottom: 1.75rem;
         }
 
         h1 {
             color: var(--primary-color);
-            margin-bottom: 0.5rem;
+            margin-bottom: 0.35rem;
         }
 
         .timestamp {
@@ -43,52 +49,111 @@
         }
 
         .controls {
-            text-align: center;
-            margin-bottom: 2rem;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 0.75rem;
+            margin-bottom: 1.5rem;
         }
 
         select {
             padding: 0.5rem 1rem;
-            font-size: 1rem;
+            font-size: 0.95rem;
             border-radius: 6px;
             border: 1px solid var(--border-color);
             background-color: var(--card-bg);
             cursor: pointer;
         }
 
+        .tier-pill {
+            padding: 0.25rem 0.65rem;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+
+        .tier-nonprod {
+            background: #fbefff;
+            color: #8250df;
+        }
+
+        .tier-prod {
+            background: #eaeef2;
+            color: #24292f;
+        }
+
+        .summary-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 1rem;
+            margin-bottom: 1.75rem;
+        }
+
         .summary-card {
             background: var(--card-bg);
+            border: 1px solid var(--border-color);
             border-radius: 8px;
-            padding: 1.5rem;
-            margin-bottom: 2rem;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+            padding: 1.25rem;
             text-align: center;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
         }
 
         .stat-value {
-            font-size: 2rem;
-            font-weight: bold;
+            font-size: 1.75rem;
+            font-weight: 700;
             color: var(--text-color);
+            margin-bottom: 0.25rem;
+        }
+
+        .stat-value.savings {
+            color: var(--dropin-text);
         }
 
         .stat-label {
             color: var(--subtext-color);
             text-transform: uppercase;
-            font-size: 0.8rem;
+            font-size: 0.75rem;
             letter-spacing: 0.05em;
+        }
+
+        .rate-summary {
+            background: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 1rem 1.25rem;
+            margin-bottom: 1.5rem;
+            font-size: 0.9rem;
+        }
+
+        .rate-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            margin-top: 0.5rem;
+        }
+
+        .rate-tag {
+            background: var(--savings-bg);
+            color: var(--savings-text);
+            padding: 0.2rem 0.6rem;
+            border-radius: 4px;
+            font-size: 0.82rem;
+            font-weight: 500;
         }
 
         .resource-group {
             background: var(--card-bg);
+            border: 1px solid var(--border-color);
             border-radius: 8px;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
             margin-bottom: 1.5rem;
             overflow: hidden;
         }
 
         .resource-header {
             background: #f1f8ff;
-            padding: 1rem 1.5rem;
+            padding: 0.9rem 1.5rem;
             border-bottom: 1px solid var(--border-color);
             display: flex;
             justify-content: space-between;
@@ -96,18 +161,19 @@
         }
 
         .resource-name {
-            font-size: 1.1rem;
+            font-size: 1.05rem;
             font-weight: 600;
             color: var(--primary-color);
             margin: 0;
+            font-family: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
         }
 
         .issue-count {
-            background: rgba(3, 102, 214, 0.1);
+            background: rgba(9, 105, 218, 0.1);
             color: var(--primary-color);
-            padding: 0.2rem 0.6rem;
+            padding: 0.2rem 0.65rem;
             border-radius: 12px;
-            font-size: 0.85rem;
+            font-size: 0.82rem;
             font-weight: 600;
         }
 
@@ -128,32 +194,111 @@
 
         .violation-header {
             display: flex;
-            align-items: baseline;
-            margin-bottom: 0.5rem;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.6rem;
+            margin-bottom: 0.6rem;
         }
 
         .violation-code {
-            background: var(--error-bg);
-            color: var(--error-text);
+            background: var(--rule-bg);
+            color: var(--rule-text);
             font-family: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
             padding: 0.2rem 0.5rem;
             border-radius: 4px;
-            font-size: 0.85rem;
+            font-size: 0.82rem;
+            font-weight: 700;
+        }
+
+        .violation-title {
             font-weight: 600;
-            margin-right: 1rem;
+            font-size: 0.98rem;
+        }
+
+        .badge-dropin {
+            background: var(--dropin-bg);
+            color: var(--dropin-text);
+            padding: 0.18rem 0.55rem;
+            border-radius: 4px;
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+
+        .badge-advisory {
+            background: var(--advisory-bg);
+            color: var(--advisory-text);
+            padding: 0.18rem 0.55rem;
+            border-radius: 4px;
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+
+        .badge-savings {
+            background: var(--savings-bg);
+            color: var(--savings-text);
+            padding: 0.18rem 0.6rem;
+            border-radius: 4px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            margin-left: auto;
         }
 
         .violation-message {
-            margin: 0.5rem 0;
+            margin: 0.45rem 0;
             line-height: 1.5;
+        }
+
+        .pricing-note {
+            font-size: 0.86rem;
+            color: var(--subtext-color);
+            margin: 0.35rem 0;
+        }
+
+        details.remediation-box {
+            margin-top: 0.75rem;
+            background: #f8fafc;
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            padding: 0.6rem 0.9rem;
+        }
+
+        details.remediation-box summary {
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 0.88rem;
+            color: var(--primary-color);
+        }
+
+        .diff-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 0.75rem;
+            margin-top: 0.65rem;
+        }
+
+        pre {
+            background: var(--code-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 4px;
+            padding: 0.65rem;
+            overflow-x: auto;
+            font-size: 0.8rem;
+            margin: 0.3rem 0 0 0;
+        }
+
+        .safety-list {
+            margin: 0.5rem 0;
+            padding-left: 1.25rem;
+            font-size: 0.85rem;
+            color: var(--subtext-color);
         }
 
         .location-info {
             display: flex;
             gap: 1rem;
-            font-size: 0.85rem;
+            font-size: 0.83rem;
             color: var(--subtext-color);
-            margin-top: 0.5rem;
+            margin-top: 0.65rem;
         }
 
         .file-path {
@@ -172,39 +317,119 @@
 
 <body>
     <div class="header">
-        <h1>CloudSaver Report</h1>
-        <div class="timestamp">Generated on {{ generated_at }}</div>
-    </div>
-
-    <div class="summary-card">
-        <div id="total-issues" class="stat-value">{{ total_issues }}</div>
-        <div class="stat-label">Total Issues Found</div>
+        <h1>Cloud Cost Saver (ccs)</h1>
+        <div class="timestamp">Generated on {{ generated_at }} &bull; Total across all environments: {{ total_fixed_usd }} fixed ({{ total_issues }} findings: {{ total_drop_in }} drop-in, {{ total_advisory }} advisory)</div>
     </div>
 
     <div class="controls">
-        <label for="env-selector">Environment: </label>
+        <label for="env-selector"><strong>Environment:</strong></label>
         <select id="env-selector" onchange="showEnvironment(this.value)">
             {% for env in environments %}
-            <option value="{{ env.name }}">{{ env.name }}</option>
+            <option value="{{ env.name }}">{{ env.name }} ({{ env.tier_label }})</option>
             {% endfor %}
         </select>
     </div>
 
+    <div class="summary-grid">
+        <div class="summary-card">
+            <div id="stat-fixed" class="stat-value savings">{{ total_fixed_usd }}</div>
+            <div class="stat-label">Fixed Monthly Savings</div>
+        </div>
+        {% if has_usage_tier %}
+        <div class="summary-card">
+            <div id="stat-usage" class="stat-value savings">{{ total_est_usage_usd }}</div>
+            <div class="stat-label">Est. Usage Savings ({{ usage_tier_label }})</div>
+        </div>
+        {% else %}
+        <div class="summary-card">
+            <div id="stat-rate" class="stat-value">—</div>
+            <div class="stat-label">Variable Unit-Rate Cuts</div>
+        </div>
+        {% endif %}
+        <div class="summary-card">
+            <div id="stat-dropin" class="stat-value">{{ total_drop_in }}</div>
+            <div class="stat-label">Drop-In Wins</div>
+        </div>
+        <div class="summary-card">
+            <div id="stat-advisory" class="stat-value">{{ total_advisory }}</div>
+            <div class="stat-label">Architecture Advisories</div>
+        </div>
+    </div>
+
     {% for env in environments %}
-    <div id="env-{{ env.name }}" class="env-container" data-issues="{{ env.total_issues }}">
+    <div id="env-{{ env.name }}" class="env-container"
+        data-issues="{{ env.total_issues }}"
+        data-dropin="{{ env.drop_in_count }}"
+        data-advisory="{{ env.advisory_count }}"
+        data-fixed="{{ env.fixed_usd }}"
+        data-usage="{{ env.est_usage_usd }}"
+        data-rate="{{ env.max_rate_pct }}">
+
+        <div class="rate-summary">
+            <strong>Environment Tier:</strong>
+            {% if env.is_non_prod %}
+            <span class="tier-pill tier-nonprod">{{ env.tier_label }}</span>
+            {% else %}
+            <span class="tier-pill tier-prod">{{ env.tier_label }}</span>
+            {% endif %}
+            {% if !env.rate_reductions.is_empty() %}
+            <div class="rate-tags">
+                {% for rate in env.rate_reductions %}
+                <span class="rate-tag">{{ rate }}</span>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+
         {% for resource in env.resources %}
         <div class="resource-group">
             <div class="resource-header">
                 <h2 class="resource-name">{{ resource.name }}</h2>
-                <span class="issue-count">{{ resource.violations.len() }} issues</span>
+                <span class="issue-count">{{ resource.violations.len() }} finding(s)</span>
             </div>
             <ul class="violation-list">
                 {% for violation in resource.violations %}
                 <li class="violation-item">
                     <div class="violation-header">
                         <span class="violation-code">{{ violation.code }}</span>
+                        <span class="violation-title">{{ violation.title }}</span>
+                        {% if violation.is_drop_in %}
+                        <span class="badge-dropin">{{ violation.confidence_label }}</span>
+                        {% else %}
+                        <span class="badge-advisory">{{ violation.confidence_label }}</span>
+                        {% endif %}
+                        <span class="badge-savings">{{ violation.savings_badge }}</span>
                     </div>
                     <div class="violation-message">{{ violation.message }}</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> {{ violation.pricing_explanation }}</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: {{ violation.remediation_summary }}</summary>
+                        {% if !violation.safety_checks.is_empty() %}
+                        <ul class="safety-list">
+                            {% for check in violation.safety_checks %}
+                            <li>{{ check }}</li>
+                            {% endfor %}
+                        </ul>
+                        {% endif %}
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>{{ violation.before_yaml }}</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>{{ violation.after_yaml }}</code></pre>
+                            </div>
+                        </div>
+                        {% if violation.show_cdk_hint %}
+                        <div style="margin-top: 0.6rem;">
+                            <strong>AWS CDK Hint:</strong>
+                            <pre><code>{{ violation.cdk_hint }}</code></pre>
+                        </div>
+                        {% endif %}
+                    </details>
+
                     <div class="location-info">
                         <span>File: <span class="file-path">{{ violation.file }}</span></span>
                         {% if let Some(line) = violation.line %}
@@ -218,7 +443,7 @@
         {% endfor %}
         {% if env.resources.is_empty() %}
         <div style="text-align: center; color: var(--subtext-color); padding: 2rem;">
-            No issues found in this environment.
+            No cost optimization issues found in this environment.
         </div>
         {% endif %}
     </div>
@@ -226,25 +451,25 @@
 
     <script>
         function showEnvironment(envName) {
-            // Hide all containers
             const containers = document.querySelectorAll('.env-container');
             containers.forEach(c => c.classList.remove('active'));
 
-            // Show selected container
             const selected = document.getElementById('env-' + envName);
             if (selected) {
                 selected.classList.add('active');
-
-                // Update total issues count
-                const issues = selected.getAttribute('data-issues');
-                const totalIssuesEl = document.getElementById('total-issues');
-                if (totalIssuesEl && issues) {
-                    totalIssuesEl.textContent = issues;
-                }
+                const setStat = (id, attr) => {
+                    const el = document.getElementById(id);
+                    const val = selected.getAttribute(attr);
+                    if (el && val) el.textContent = val;
+                };
+                setStat('stat-fixed', 'data-fixed');
+                setStat('stat-usage', 'data-usage');
+                setStat('stat-rate', 'data-rate');
+                setStat('stat-dropin', 'data-dropin');
+                setStat('stat-advisory', 'data-advisory');
             }
         }
 
-        // Show first environment by default
         const selector = document.getElementById('env-selector');
         if (selector && selector.options.length > 0) {
             showEnvironment(selector.options[0].value);

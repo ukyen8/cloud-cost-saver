@@ -10,7 +10,6 @@ pub fn check_cloudwatch_log_group_retention<L: LineMarker>(
     rule_config: &RuleConfig,
     error_reporter: &mut ErrorReporter,
     line_marker: &L,
-    environment: &str,
 ) {
     if let Some(resources) = &cloudformation.resources {
         for (key, resource) in resources {
@@ -21,12 +20,10 @@ pub fn check_cloudwatch_log_group_retention<L: LineMarker>(
                     .and_then(|props| props.get("RetentionInDays"));
 
                 if let Some(retention) = retention {
-                    if !rule_config.enabled(RuleType::CW_001, environment) {
+                    if !rule_config.enabled(RuleType::CW_001) {
                         continue;
                     }
-                    if let Some(log_retention_days) =
-                        rule_config.get_rule(RuleType::CW_001, environment)
-                    {
+                    if let Some(log_retention_days) = rule_config.get_rule(RuleType::CW_001) {
                         if let Some(threshold) =
                             log_retention_days.config_detail.get_threshold_int()
                         {
@@ -36,7 +33,10 @@ pub fn check_cloudwatch_log_group_retention<L: LineMarker>(
                                         cloudformation,
                                         error_reporter,
                                         line_marker,
-                                        Box::new(CloudWatchViolation::LogRetentionTooLong),
+                                        Box::new(CloudWatchViolation::LogRetentionTooLong {
+                                            current_days: days,
+                                            target_days: threshold,
+                                        }),
                                         key,
                                         &[key, "Properties", "RetentionInDays"],
                                     );
@@ -45,7 +45,7 @@ pub fn check_cloudwatch_log_group_retention<L: LineMarker>(
                         }
                     }
                 } else {
-                    if !rule_config.enabled(RuleType::CW_002, environment) {
+                    if !rule_config.enabled(RuleType::CW_002) {
                         continue;
                     }
                     let path: &[&str] = if resource.properties.is_some() {

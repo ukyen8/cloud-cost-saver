@@ -1,2 +1,9 @@
+pub mod apigateway;
 pub mod cloudwatch;
+pub mod dynamodb;
+pub mod ebs;
 pub mod lambda;
+pub mod rds;
+pub mod s3;
+pub mod secrets;
+pub mod vpc;

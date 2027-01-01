@@ -13,10 +13,9 @@ pub fn check_lambda_missing_tag<L: LineMarker>(
     rule_config: &RuleConfig,
     error_reporter: &mut ErrorReporter,
     line_marker: &L,
-    environment: &str,
 ) {
     let target_tags = rule_config
-        .get_rule(RuleType::LAMBDA_003, environment)
+        .get_rule(RuleType::LAMBDA_003)
         .and_then(|rule_type| rule_type.config_detail.get_values());
 
     if let Some(resources) = &cloudformation.resources {
@@ -293,10 +292,9 @@ pub fn check_lambda_maxmimum_retry_attempts<L: LineMarker>(
     rule_config: &RuleConfig,
     error_reporter: &mut ErrorReporter,
     line_marker: &L,
-    environment: &str,
 ) {
     let max_retry_attempts_config = rule_config
-        .get_rule(RuleType::LAMBDA_004, environment)
+        .get_rule(RuleType::LAMBDA_004)
         .and_then(|rule_type| rule_type.config_detail.get_threshold_int())
         .unwrap_or(0);
 
@@ -438,7 +436,6 @@ pub fn check_lambda_powertools_environment_variables<L: LineMarker>(
     rule_config: &RuleConfig,
     error_reporter: &mut ErrorReporter,
     line_marker: &L,
-    environment: &str,
 ) {
     if let Some(resources) = &cloudformation.resources {
         for (key, resource) in resources {
@@ -451,8 +448,7 @@ pub fn check_lambda_powertools_environment_variables<L: LineMarker>(
                     .and_then(|props| props.get("Environment"))
                     .and_then(|env| env.get("Variables"))
                 {
-                    if let Some(rule_type) = rule_config.get_rule(RuleType::LAMBDA_005, environment)
-                    {
+                    if let Some(rule_type) = rule_config.get_rule(RuleType::LAMBDA_005) {
                         if rule_type.enabled {
                             if let Some(target_log_level) = rule_type.config_detail.get_value() {
                                 if let Some(actual_log_level) = variables
@@ -486,8 +482,7 @@ pub fn check_lambda_powertools_environment_variables<L: LineMarker>(
                         }
                     }
 
-                    if let Some(rule_type) = rule_config.get_rule(RuleType::LAMBDA_006, environment)
-                    {
+                    if let Some(rule_type) = rule_config.get_rule(RuleType::LAMBDA_006) {
                         if rule_type.enabled {
                             if let Some(powertools_logger_log_event) =
                                 variables.get("POWERTOOLS_LOGGER_LOG_EVENT")
@@ -506,8 +501,7 @@ pub fn check_lambda_powertools_environment_variables<L: LineMarker>(
                         }
                     }
 
-                    if let Some(rule_type) = rule_config.get_rule(RuleType::LAMBDA_007, environment)
-                    {
+                    if let Some(rule_type) = rule_config.get_rule(RuleType::LAMBDA_007) {
                         if rule_type.enabled {
                             let sample_rate_threshold =
                                 rule_type.config_detail.get_threshold_float().unwrap_or(0.1);
@@ -614,7 +608,7 @@ pub fn check_lambda_provisioned_concurrency_autoscaling<L: LineMarker>(
     line_marker: &L,
 ) {
     if let Some(resources) = &cloudformation.resources {
-        let mut static_provisioning: Vec<(&String, Option<&str>)> = Vec::new();
+        let mut static_provisioning: Vec<(&String, Option<&str>, u64, u64)> = Vec::new();
 
         for (key, resource) in resources {
             if let AWSResourceType::LambdaFunction | AWSResourceType::LambdaServerlessFunction =
@@ -623,10 +617,15 @@ pub fn check_lambda_provisioned_concurrency_autoscaling<L: LineMarker>(
                 if let Some(properties) = &resource.properties {
                     if let Some(conf) = properties.get("ProvisionedConcurrencyConfig") {
                         if let Some(val) = conf.get("ProvisionedConcurrentExecutions") {
-                            if value_as_u64(val).unwrap_or(0) > 0 {
+                            let executions = value_as_u64(val).unwrap_or(0);
+                            if executions > 0 {
                                 let fn_name =
                                     properties.get("FunctionName").and_then(|v| v.as_str());
-                                static_provisioning.push((key, fn_name));
+                                let memory_mb = properties
+                                    .get("MemorySize")
+                                    .and_then(value_as_u64)
+                                    .unwrap_or(128);
+                                static_provisioning.push((key, fn_name, executions, memory_mb));
                             }
                         }
                     }
@@ -653,7 +652,7 @@ pub fn check_lambda_provisioned_concurrency_autoscaling<L: LineMarker>(
             }
         }
 
-        for (key, fn_name) in static_provisioning {
+        for (key, fn_name, executions, memory_mb) in static_provisioning {
             let is_scaled = scaled_refs.iter().any(|r| r == key)
                 || scaled_texts.iter().any(|t| {
                     t.contains(key.as_str()) || fn_name.is_some_and(|name| t.contains(name))
@@ -664,7 +663,12 @@ pub fn check_lambda_provisioned_concurrency_autoscaling<L: LineMarker>(
                     cloudformation,
                     error_reporter,
                     line_marker,
-                    Box::new(LambdaViolation::StaticProvisionedConcurrencyWithoutAutoScaling),
+                    Box::new(
+                        LambdaViolation::StaticProvisionedConcurrencyWithoutAutoScaling {
+                            executions,
+                            memory_mb,
+                        },
+                    ),
                     key,
                     &[key, "Properties", "ProvisionedConcurrencyConfig"],
                 );

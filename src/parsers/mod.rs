@@ -164,7 +164,8 @@ fn is_rule_code_token(token: &str) -> bool {
         return false;
     };
     !prefix.is_empty()
-        && prefix.chars().all(|c| c.is_ascii_alphabetic())
+        && prefix.starts_with(|c: char| c.is_ascii_alphabetic())
+        && prefix.chars().all(|c| c.is_ascii_alphanumeric())
         && !num.is_empty()
         && num.chars().all(|c| c.is_ascii_digit())
 }
@@ -380,6 +381,45 @@ fn strip_cfn_tags_outside_quotes(input: &str, tag_re: &Regex) -> String {
     }
 
     result
+}
+
+/// Auto-discovers templates (and optional `./samconfig.toml`) in `base_dir` when `-t` is omitted.
+/// Priority:
+/// 1. `cdk.out/*.template.json`
+/// 2. `template.yaml` / `template.yml` / `template.json` (+ `./samconfig.toml` if present)
+pub(crate) fn auto_discover_workspace(
+    base_dir: &Path,
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+    let cdk_out = base_dir.join("cdk.out");
+    if cdk_out.is_dir() {
+        let mut cdk_templates = Vec::new();
+        let mut other_templates = Vec::new();
+        collect_templates_recursive(&cdk_out, &mut cdk_templates, &mut other_templates)?;
+        cdk_templates.sort();
+        if !cdk_templates.is_empty() {
+            return Ok((cdk_templates, None));
+        }
+    }
+
+    for candidate in ["template.yaml", "template.yml", "template.json"] {
+        let candidate_path = base_dir.join(candidate);
+        if candidate_path.is_file() {
+            let samconfig_path = base_dir.join("samconfig.toml");
+            let auto_samconfig = if samconfig_path.is_file() {
+                Some(samconfig_path)
+            } else {
+                None
+            };
+            return Ok((vec![candidate_path], auto_samconfig));
+        }
+    }
+
+    Err(
+        "No CloudFormation, SAM, or CDK templates found in current directory \
+        (checked 'cdk.out/*.template.json', 'template.yaml', 'template.yml'). \
+        Pass -t <PATH> or run 'cdk synth' first."
+            .to_string(),
+    )
 }
 
 /// Discovers CloudFormation / SAM / CDK template files from a file path or directory (e.g. `cdk.out/`).

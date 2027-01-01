@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use crate::checker::Checker;
 use crate::parsers::cfn::{parse_cloudformation, parse_samconfig};
-use crate::parsers::config::{Config, Preset, RuleConfig, RuleType};
+use crate::parsers::config::{Config, Preset, RuleConfig, RuleType, UsageTier};
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
@@ -32,15 +32,15 @@ enum OutputFormat {
 
 #[derive(clap::Args, Debug, Clone)]
 struct ScanArgs {
-    /// Path to a CloudFormation/SAM/CDK template file (YAML or JSON) or directory (e.g., cdk.out/)
+    /// Path to a CloudFormation/SAM/CDK template file or directory (auto-discovers `cdk.out/` or `template.yaml` when omitted)
     #[arg(short, long)]
-    template: String,
+    template: Option<String>,
 
-    /// Fallback environment name when no samconfig.toml is provided
-    #[arg(short, long, default_value = "default")]
-    environment: String,
+    /// Environment name (auto-infers prod vs non-prod tier from `samconfig.toml`, `-e`, or CDK stack names)
+    #[arg(short, long)]
+    environment: Option<String>,
 
-    /// Path to samconfig.toml for multi-environment parameter overrides
+    /// Path to samconfig.toml for multi-environment parameter overrides (auto-discovered in working directory when `-t` is omitted)
     #[arg(short, long)]
     samconfig: Option<String>,
 
@@ -48,15 +48,19 @@ struct ScanArgs {
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
 
-    /// Rule preset to evaluate
+    /// Rule preset to evaluate (`recommended` enables all cost rules; advisories only fail CI in `strict`)
     #[arg(long, value_enum, default_value_t = Preset::Recommended)]
     preset: Preset,
+
+    /// Optional workload usage tier (`low`, `medium`, `high`) to estimate monthly `$` savings for variable-rate rules
+    #[arg(long, value_enum)]
+    usage_tier: Option<UsageTier>,
 
     /// Rule IDs to ignore (comma-separated or repeated, e.g., --ignore LAMBDA-002,CW-003)
     #[arg(long, value_delimiter = ',')]
     ignore: Vec<RuleType>,
 
-    /// Report-only mode: always exit with code 0 even if violations are found
+    /// Report-only mode: always exit with code 0 even if blocking Drop-In violations are found
     #[arg(long)]
     no_fail: bool,
 }
@@ -70,11 +74,29 @@ fn main() -> ExitCode {
 }
 
 fn run_scan(args: ScanArgs) -> ExitCode {
-    let template_files = match parsers::discover_templates(&args.template) {
-        Ok(files) => files,
-        Err(err) => {
-            eprintln!("Error: {}", err);
-            return ExitCode::FAILURE;
+    let (template_files, auto_samconfig) = match args.template.as_deref() {
+        Some(target) => match parsers::discover_templates(target) {
+            Ok(files) => (files, None),
+            Err(err) => {
+                eprintln!("Error: {}", err);
+                return ExitCode::FAILURE;
+            }
+        },
+        None => {
+            let cwd = match std::env::current_dir() {
+                Ok(dir) => dir,
+                Err(err) => {
+                    eprintln!("Error resolving working directory: {}", err);
+                    return ExitCode::FAILURE;
+                }
+            };
+            match parsers::auto_discover_workspace(&cwd) {
+                Ok(discovered) => discovered,
+                Err(err) => {
+                    eprintln!("Error: {}", err);
+                    return ExitCode::FAILURE;
+                }
+            }
         }
     };
 
@@ -87,7 +109,12 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         cloudformation: rule_config,
     };
 
-    let samconfig_obj = match args.samconfig.as_ref() {
+    let samconfig_path = args
+        .samconfig
+        .clone()
+        .or_else(|| auto_samconfig.map(|p| p.to_string_lossy().to_string()));
+
+    let samconfig_obj = match samconfig_path.as_deref() {
         Some(path) => match parse_samconfig(path) {
             Ok(sc) => Some(sc),
             Err(err) => {
@@ -98,27 +125,33 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         None => None,
     };
 
-    let environments: Vec<String> = if let Some(ref sc) = samconfig_obj {
+    let explicit_env_flag = args.environment.is_some();
+    let fallback_env = args
+        .environment
+        .clone()
+        .unwrap_or_else(|| "default".to_string());
+
+    let environments: Vec<String> = if explicit_env_flag {
+        vec![fallback_env]
+    } else if let Some(ref sc) = samconfig_obj {
         let mut envs: Vec<String> = sc.environments.keys().cloned().collect();
         envs.sort();
         if envs.is_empty() {
-            vec![args.environment.clone()]
+            vec![fallback_env]
         } else {
             envs
         }
     } else {
-        vec![args.environment.clone()]
+        vec![fallback_env]
     };
 
     let first_file = template_files[0].to_string_lossy().to_string();
-    let mut error_reporter = error_reporter::ErrorReporter::new(&first_file);
+    let mut error_reporter =
+        error_reporter::ErrorReporter::new(&first_file).with_usage_tier(args.usage_tier);
 
     for env in &environments {
-        error_reporter.set_current_environment(env);
-
         for template_path in &template_files {
             let path_str = template_path.to_string_lossy().to_string();
-            error_reporter.set_current_file(&path_str);
 
             let line_marker = match parsers::get_yaml_line_marker(&path_str) {
                 Ok(lm) => lm,
@@ -139,8 +172,23 @@ fn run_scan(args: ScanArgs) -> ExitCode {
             parsed_cfn.resolve_parameters(samconfig_obj.as_ref(), env);
             parsed_cfn.apply_conditions();
 
-            let mut checker =
-                Checker::new(&config, &mut error_reporter, &parsed_cfn, &line_marker, env);
+            let (effective_env, env_tier) = parsed_cfn.resolve_environment_context(
+                env,
+                explicit_env_flag,
+                samconfig_obj.as_ref(),
+                template_path,
+            );
+
+            error_reporter.set_current_environment(&effective_env, env_tier);
+            error_reporter.set_current_file(&path_str);
+
+            let mut checker = Checker::new(
+                &config,
+                &mut error_reporter,
+                &parsed_cfn,
+                &line_marker,
+                env_tier,
+            );
             checker.run_checks();
         }
     }
@@ -154,12 +202,12 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         }
         OutputFormat::Text => {
             if error_reporter.has_errors() {
-                eprintln!("{}", error_reporter.render_errors());
+                println!("{}", error_reporter.render_text());
             }
         }
     }
 
-    if error_reporter.has_errors() && !args.no_fail {
+    if error_reporter.has_blocking_errors(args.preset) && !args.no_fail {
         return ExitCode::FAILURE;
     }
 
