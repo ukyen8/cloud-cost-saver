@@ -1,0 +1,11 @@
+# ccs-ignore-file: LAMBDA-001
+AWSTemplateFormatVersion: '2010-09-09'
+Resources:
+  FnWithBlockScalar:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      Description: !Sub |
+        Multi-line description
+        with ${AWS::StackName}
+      Role: arn:aws:iam::123456789012:role/r

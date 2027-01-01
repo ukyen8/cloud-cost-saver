@@ -1,0 +1,62 @@
+{
+  "Resources": {
+    "OrdersHandlerA1B2C3D4": {
+      "Type": "AWS::Lambda::Function",
+      "Metadata": {
+        "aws:cdk:path": "ApiStack/OrdersHandler/Resource"
+      },
+      "Properties": {
+        "Handler": "index.handler",
+        "Runtime": "nodejs20.x",
+        "Code": { "S3Bucket": "b", "S3Key": "k" },
+        "Role": "arn:aws:iam::123456789012:role/r"
+      }
+    },
+    "SuppressedHandlerE5F6": {
+      "Type": "AWS::Lambda::Function",
+      "Metadata": {
+        "aws:cdk:path": "ApiStack/SuppressedHandler/Resource",
+        "ccs": {
+          "ignore": [
+            { "id": "LAMBDA-001", "reason": "Uses external log forwarder" },
+            "LAMBDA-002"
+          ]
+        }
+      },
+      "Properties": {
+        "Handler": "index.handler",
+        "Runtime": "nodejs20.x",
+        "Code": { "S3Bucket": "b", "S3Key": "k" },
+        "Role": "arn:aws:iam::123456789012:role/r"
+      }
+    },
+    "RetainedHandler1111": {
+      "Type": "AWS::Lambda::Function",
+      "Metadata": {
+        "aws:cdk:path": "ApiStack/RetainedHandler/Resource"
+      },
+      "Properties": {
+        "Handler": "index.handler",
+        "Runtime": "nodejs20.x",
+        "Architectures": ["arm64"],
+        "Code": { "S3Bucket": "b", "S3Key": "k" },
+        "Role": "arn:aws:iam::123456789012:role/r"
+      }
+    },
+    "RetainedHandlerLogRetention2222": {
+      "Type": "Custom::LogRetention",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Join": ["", ["/aws/lambda/", { "Ref": "RetainedHandler1111" }]]
+        },
+        "RetentionInDays": 14
+      }
+    }
+  },
+  "Outputs": {
+    "OrdersArn": {
+      "Value": { "Fn::GetAtt": ["OrdersHandlerA1B2C3D4", "Arn"] },
+      "Export": { "Name": { "Fn::Sub": "${AWS::StackName}-OrdersArn" } }
+    }
+  }
+}

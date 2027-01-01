@@ -146,6 +146,9 @@ fn run_scan(args: ScanArgs) -> ExitCode {
     };
 
     let first_file = template_files[0].to_string_lossy().to_string();
+    let is_multi_file_scan = template_files.len() > 1;
+    let mut parsed_any_template = false;
+    let mut warned_templates = std::collections::HashSet::new();
     let mut error_reporter =
         error_reporter::ErrorReporter::new(&first_file).with_usage_tier(args.usage_tier);
 
@@ -156,6 +159,15 @@ fn run_scan(args: ScanArgs) -> ExitCode {
             let line_marker = match parsers::get_yaml_line_marker(&path_str) {
                 Ok(lm) => lm,
                 Err(err) => {
+                    if is_multi_file_scan {
+                        if warned_templates.insert(path_str.clone()) {
+                            eprintln!(
+                                "Warning: Skipping unreadable template '{}': {}",
+                                path_str, err
+                            );
+                        }
+                        continue;
+                    }
                     eprintln!("Error reading template '{}': {}", path_str, err);
                     return ExitCode::FAILURE;
                 }
@@ -164,10 +176,17 @@ fn run_scan(args: ScanArgs) -> ExitCode {
             let mut parsed_cfn = match parse_cloudformation(&path_str) {
                 Ok(cfn) => cfn,
                 Err(err) => {
+                    if is_multi_file_scan {
+                        if warned_templates.insert(path_str.clone()) {
+                            eprintln!("Warning: Skipping malformed template: {}", err);
+                        }
+                        continue;
+                    }
                     eprintln!("Error: {}", err);
                     return ExitCode::FAILURE;
                 }
             };
+            parsed_any_template = true;
 
             parsed_cfn.resolve_parameters(samconfig_obj.as_ref(), env);
             parsed_cfn.apply_conditions();
@@ -191,6 +210,11 @@ fn run_scan(args: ScanArgs) -> ExitCode {
             );
             checker.run_checks();
         }
+    }
+
+    if !parsed_any_template {
+        eprintln!("Error: Failed to parse any valid CloudFormation, SAM, or CDK templates.");
+        return ExitCode::FAILURE;
     }
 
     match args.format {

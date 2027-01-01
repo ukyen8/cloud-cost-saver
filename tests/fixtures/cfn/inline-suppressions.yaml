@@ -1,0 +1,39 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Resources:
+  # ccs-ignore: LAMBDA-001, LAMBDA-002 -- legacy x86 binary
+  SuppressedAbove:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      Tags:
+        - Key: CostCenter
+          Value: platform
+
+  SuppressedInline: # ccs-ignore: LAMBDA-001
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      Architectures:
+        - arm64
+      Tags:
+        - Key: CostCenter
+          Value: platform
+
+  PropertySuppressedLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      # ccs-ignore: CW-001
+      RetentionInDays: 90
+      LogGroupClass: INFREQUENT_ACCESS
+
+  InlinePropertySuppressedLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 90 # ccs-ignore: CW-001
+      LogGroupClass: INFREQUENT_ACCESS
+
+  UnsuppressedLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 90
+      LogGroupClass: INFREQUENT_ACCESS

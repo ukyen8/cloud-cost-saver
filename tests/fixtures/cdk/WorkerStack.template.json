@@ -1,0 +1,37 @@
+{
+  "Resources": {
+    "WorkerFn9999": {
+      "Type": "AWS::Lambda::Function",
+      "Metadata": {
+        "aws:cdk:path": "WorkerStack/WorkerFn/Resource",
+        "ccs:ignore": "LAMBDA-001"
+      },
+      "Properties": {
+        "Handler": "worker.handler",
+        "Architectures": ["arm64"],
+        "VpcConfig": {
+          "SubnetIds": ["subnet-1"],
+          "SecurityGroupIds": ["sg-1"]
+        }
+      }
+    },
+    "S3GatewayEndpoint": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Properties": {
+        "ServiceName": {
+          "Fn::Join": ["", ["com.amazonaws.", { "Ref": "AWS::Region" }, ".s3"]]
+        },
+        "VpcEndpointType": "Gateway"
+      }
+    },
+    "WorkerLogs8888": {
+      "Type": "AWS::Logs::LogGroup",
+      "Metadata": {
+        "aws:cdk:path": "WorkerStack/WorkerLogs/Resource"
+      },
+      "Properties": {
+        "LogGroupName": "/app/worker"
+      }
+    }
+  }
+}

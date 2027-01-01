@@ -9,16 +9,28 @@ A fast, offline Rust FinOps CLI for **AWS CloudFormation**, **AWS SAM**, and syn
 - **Zero-Config `ccs scan`**: Run `ccs scan` with zero flags—automatically discovers `cdk.out/*.template.json` first, or `template.yaml`/`template.yml` + `./samconfig.toml` in your working directory.
 - **Auto `prod` vs `non-prod` Environment Intelligence**: Infers `non-prod` (`dev`, `qa`, `uat`, `staging`, `test`, `sandbox`) vs `prod` (`prod`, `prd`, `live`) from `samconfig.toml`, `-e`, CDK stack names, and template parameters—catching non-prod NAT Gateways, Multi-AZ RDS, Aurora idle ACUs, API cache clusters, and PITR without noisy false positives on production stacks.
 - **`Drop-In` vs `Advisory` Confidence Tiers**: Surfaces all 23 direct cost-saving rules out of the box. Zero-brainer **Drop-In Wins** fail CI by default, while precondition-dependent **Architecture Advisories** (`arm64`, `INFREQUENT_ACCESS` logs, `REST` -> `HTTP API`) appear in reports without blocking CI unless `--preset strict` is passed.
-- **Quantified Savings & Actionable Fixes**: Executive Savings Summary rolls up deterministic fixed `$/mo` savings, transparent AWS unit-rate `%` deltas, optional `--usage-tier <low|medium|high>` monthly estimates, safety preconditions, before/after YAML diffs, and AWS CDK construct hints across Text, JSON, and interactive HTML reports.
+- **Codebase-Aware AI Agent Skill (`skills/cloud-cost-saver`)**: Install via `npx skills add ukyen8/cloud-cost-saver` in Claude Code, Antigravity, Cursor, or Codex—bootstraps a SHA-256-verified prebuilt `ccs` binary automatically (no Rust toolchain required), verifies `safety_checks` against your `package.json`/`Dockerfile`/`Cargo.toml`/CDK source, and patches CDK constructs or `template.yaml` on approval.
+- **Quantified Savings & Actionable Fixes**: Executive Savings Summary rolls up deterministic fixed `$/mo` savings, transparent AWS unit-rate `%` deltas, optional `--usage-tier <low|medium|high>` monthly estimates, safety preconditions, before/after YAML diffs, and AWS CDK construct hints across Text, JSON (`schema_version: "1.0"`), and interactive HTML reports.
+- **Battle-Tested at Scale**: Benchmarked across [20 public AWS SAM, CloudFormation, and CDK repositories (1,276 templates)](docs/benchmarks/v0.6.0-public-repo-benchmark.md) in **2.40 seconds** (`1.88 ms/template`) with **0 crashes**.
 - **Full Intrinsic Resolution**: Evaluates `!Ref`, `!FindInMap`, `!If`, `!Equals`, `!Not`, `!And`, `!Or`, and long `Fn::*` intrinsics across `Globals`, `Conditions`, and `Resources`.
 
 ## Installation
 
-### Option 1: Download Binary
+### Option 1: AI Coding Agent Skill (Zero-Rust Bootstrap)
 
-Download the latest binary for your operating system from the [Releases](https://github.com/ukyen8/cloud-cost-saver/releases) page, rename it to `ccs` (`ccs.exe` on Windows), and place it on your `PATH`.
+Install the official `cloud-cost-saver` skill for Claude Code, Antigravity, Cursor, or Codex. On first run, the skill automatically fetches, SHA-256-verifies, and caches the prebuilt `ccs` release binary for your OS/CPU:
 
-### Option 2: Build from Source
+```sh
+npx skills add ukyen8/cloud-cost-saver
+```
+
+Then ask your agent: *"Run cloud-cost-saver on this repo, verify safety checks in our app code, and show ranked monthly savings."*
+
+### Option 2: Download Standalone Binary
+
+Download the latest binary for your operating system (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`, `windows-amd64.exe`) from the [Releases](https://github.com/ukyen8/cloud-cost-saver/releases) page, rename it to `ccs` (`ccs.exe` on Windows), and place it on your `PATH`.
+
+### Option 3: Build from Source
 
 ```sh
 git clone https://github.com/ukyen8/cloud-cost-saver.git
@@ -46,6 +58,10 @@ ccs scan
 ccs scan --usage-tier medium --format html --no-fail > report.html
 ccs scan -t cdk.out/ --usage-tier high --format json --no-fail
 ```
+
+### Agent-Ready `--format json` Contract (`schema_version: "1.0"`)
+
+`ccs scan --format json` emits a self-describing JSON payload (`{ schema_version, tool_version, summary, findings }`) where every finding uniformly exposes `code`, `title`, `confidence_tier` (`"drop-in"` | `"advisory"`), `environment`, `environment_tier` (`"prod"` | `"non-prod"`), `resource`, `resource_id`, `resource_type`, `cdk_path`, `file`, `line` (1-indexed), `fixed_monthly_savings_usd`, `estimated_usage_monthly_savings_usd`, `rate_reduction_percent`, `unit_rate_delta`, `pricing_explanation`, `safety_checks`, and `remediation` (`summary`, `before_yaml`, `after_yaml`, `cdk_hint`).
 
 ### CLI Options
 

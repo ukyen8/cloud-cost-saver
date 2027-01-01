@@ -1,0 +1,47 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Resources:
+  CfnLambdaWithExplicitLogGroup:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: billing-worker
+      Handler: index.handler
+      Architectures:
+        - arm64
+      Tags:
+        - Key: CostCenter
+          Value: finops
+
+  BillingLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/billing-worker
+      RetentionInDays: 14
+      LogGroupClass: INFREQUENT_ACCESS
+
+  SamLambdaWithSubLogGroupAndMapTags:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: app.handler
+      Architectures:
+        - arm64
+      Tags:
+        CostCenter: finops
+
+  SamLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SamLambdaWithSubLogGroupAndMapTags}"
+      RetentionInDays: 14
+      LogGroupClass: INFREQUENT_ACCESS
+
+  UntaggedLambdaMissingLogGroup:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: orphan-worker
+      Handler: index.handler
+      Architectures:
+        - arm64
+      Tags:
+        - Key: Team
+          Value: core

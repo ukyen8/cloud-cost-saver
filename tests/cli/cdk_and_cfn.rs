@@ -1,0 +1,252 @@
+use crate::common::{ccs_bin, copy_fixture, fixture_path};
+use serde_json::Value;
+use std::fs;
+use tempfile::TempDir;
+
+#[test]
+fn test_cdk_out_multi_stack_scan_and_cdk_paths() {
+    let dir = TempDir::new().unwrap();
+    let cdk_out = dir.path().join("cdk.out");
+    fs::create_dir_all(cdk_out.join("asset.123456")).unwrap();
+
+    // Non-template CDK artifacts that must be ignored during `cdk.out` discovery
+    fs::write(cdk_out.join("manifest.json"), r#"{"version":"36.0.0"}"#).unwrap();
+    fs::write(cdk_out.join("tree.json"), r#"{"tree":{"id":"App"}}"#).unwrap();
+    copy_fixture(
+        "cfn/basic-lambda.yaml",
+        &cdk_out.join("asset.123456/template.yaml"),
+    );
+
+    copy_fixture(
+        "cdk/ApiStack.template.json",
+        &cdk_out.join("ApiStack.template.json"),
+    );
+    copy_fixture(
+        "cdk/WorkerStack.template.json",
+        &cdk_out.join("WorkerStack.template.json"),
+    );
+
+    let output = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            cdk_out.to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "--no-fail should exit 0, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    // In `recommended`, both Drop-In (LAMBDA-001, CW-002) and Advisory (LAMBDA-002, CW-003) are surfaced
+    assert_eq!(
+        findings.len(),
+        4,
+        "Expected 4 findings (2 drop-in + 2 advisory), got: {:?}",
+        findings
+    );
+    assert_eq!(report["summary"]["drop_in_findings"], 2);
+    assert_eq!(report["summary"]["advisory_findings"], 2);
+
+    // Finding 1: ApiStack/OrdersHandler/Resource -> LAMBDA-001 on exact 1-based line 3
+    let f1 = findings
+        .iter()
+        .find(|f| f["code"] == "LAMBDA-001")
+        .expect("Expected LAMBDA-001");
+    assert_eq!(f1["resource"], "ApiStack/OrdersHandler/Resource");
+    assert_eq!(f1["cdk_path"], "ApiStack/OrdersHandler/Resource");
+    assert_eq!(f1["environment"], "default");
+    assert_eq!(f1["line"], 3);
+    assert!(f1["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("ApiStack.template.json"));
+
+    // Finding 2: WorkerStack/WorkerLogs/Resource -> CW-002
+    let f2 = findings
+        .iter()
+        .find(|f| f["code"] == "CW-002")
+        .expect("Expected CW-002");
+    assert_eq!(f2["resource"], "WorkerStack/WorkerLogs/Resource");
+    assert_eq!(f2["cdk_path"], "WorkerStack/WorkerLogs/Resource");
+    assert_eq!(f2["environment"], "default");
+    assert!(f2["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("WorkerStack.template.json"));
+}
+
+#[test]
+fn test_lambda_001_explicit_log_group_and_lambda_003_tag_formats() {
+    let template_path = fixture_path("cfn/lambda-log-groups-and-tags.yaml");
+
+    let out = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            template_path.to_str().unwrap(),
+            "--preset",
+            "strict",
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(
+        findings.len(),
+        2,
+        "Expected 2 findings, got: {:?}",
+        findings
+    );
+    for f in findings {
+        assert_eq!(f["resource"], "UntaggedLambdaMissingLogGroup");
+    }
+    let mut codes: Vec<&str> = findings
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    codes.sort();
+    assert_eq!(codes, vec!["LAMBDA-001", "LAMBDA-003"]);
+}
+
+#[test]
+fn test_lambda_004_007_and_generalized_intrinsics_with_samconfig() {
+    let template_path = fixture_path("sam/multi-env-intrinsics.yaml");
+    let samconfig_path = fixture_path("sam/samconfig-dev-prod.toml");
+
+    let out = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            template_path.to_str().unwrap(),
+            "--samconfig",
+            samconfig_path.to_str().unwrap(),
+            "--preset",
+            "strict",
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+
+    let dev_codes: Vec<(&str, &str)> = findings
+        .iter()
+        .filter(|f| f["environment"] == "dev")
+        .map(|f| (f["resource"].as_str().unwrap(), f["code"].as_str().unwrap()))
+        .collect();
+    assert!(dev_codes.contains(&("AppFunction", "LAMBDA-002")));
+    assert!(dev_codes.contains(&("AppFunction", "LAMBDA-004")));
+    assert!(dev_codes.contains(&("AppFunction", "LAMBDA-005")));
+    assert!(dev_codes.contains(&("AppFunction", "LAMBDA-006")));
+    assert!(
+        !dev_codes.contains(&("AppFunction", "LAMBDA-007")),
+        "0.05 <= 0.1 must NOT trigger LAMBDA-007"
+    );
+    assert!(dev_codes.contains(&("AsyncOmittedRetryFn", "LAMBDA-004")));
+    assert!(!dev_codes.contains(&("AppLogGroup", "CW-001")));
+
+    let prod_codes: Vec<(&str, &str)> = findings
+        .iter()
+        .filter(|f| f["environment"] == "prod")
+        .map(|f| (f["resource"].as_str().unwrap(), f["code"].as_str().unwrap()))
+        .collect();
+    assert!(prod_codes.contains(&("AppLogGroup", "CW-001")));
+    assert!(prod_codes.contains(&("AppFunction", "LAMBDA-007")));
+    assert!(!prod_codes.contains(&("AppFunction", "LAMBDA-002")));
+    assert!(!prod_codes.contains(&("AppFunction", "LAMBDA-004")));
+    assert!(!prod_codes.contains(&("AppFunction", "LAMBDA-005")));
+    assert!(!prod_codes.contains(&("AppFunction", "LAMBDA-006")));
+    assert!(prod_codes.contains(&("AsyncOmittedRetryFn", "LAMBDA-004")));
+}
+
+#[test]
+fn test_real_world_cfn_rules_tags_language_extensions_rain_and_dir_resilience() {
+    let valid_fixture = fixture_path("cfn/language-extensions-and-rain.yaml");
+
+    // 1. Single-file scan succeeds cleanly without serde flatten tagged-enum crash
+    let single_out = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            valid_fixture.to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        single_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&single_out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&single_out.stdout).unwrap();
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(report["findings"][0]["code"], "S3-001");
+    assert_eq!(report["findings"][0]["resource_id"], "RealVersionedBucket");
+
+    // 2. Multi-template directory scan ignores Cookiecutter template dirs and skips malformed YAML with a warning
+    let dir = TempDir::new().unwrap();
+    copy_fixture(
+        "cfn/language-extensions-and-rain.yaml",
+        &dir.path().join("sap_privatelink.yaml"),
+    );
+
+    let cookiecutter_dir = dir.path().join("{{cookiecutter.project_name}}");
+    fs::create_dir_all(&cookiecutter_dir).unwrap();
+    fs::write(
+        cookiecutter_dir.join("template.yaml"),
+        "AWSTemplateFormatVersion: '2010-09-09'\nResources:\n  {{cookiecutter.fn}}:\n    Type: AWS::Lambda::Function\n",
+    )
+    .unwrap();
+
+    fs::write(
+        dir.path().join("broken_sample.yaml"),
+        "AWSTemplateFormatVersion: '2010-09-09'\nResources:\n  TypoKey:curc\n    Type: AWS::S3::Bucket\n",
+    )
+    .unwrap();
+
+    let dir_out = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            dir.path().to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dir_out.status.success(),
+        "Multi-template directory scan should skip 1 broken file with warning: {}",
+        String::from_utf8_lossy(&dir_out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&dir_out.stderr);
+    assert!(stderr.contains("Warning: Skipping malformed template"));
+    assert!(!stderr.contains("cookiecutter"));
+    let dir_report: Value = serde_json::from_slice(&dir_out.stdout).unwrap();
+    assert_eq!(dir_report["findings"].as_array().unwrap().len(), 1);
+}

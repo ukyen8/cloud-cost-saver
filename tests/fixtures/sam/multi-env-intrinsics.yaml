@@ -1,0 +1,54 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Parameters:
+  Env:
+    Type: String
+    Default: dev
+Mappings:
+  EnvSettings:
+    dev:
+      Retention: 7
+      SampleRate: "0.05"
+    prod:
+      Retention: 90
+      SampleRate: "0.5"
+Conditions:
+  IsProd: !Equals [!Ref Env, prod]
+Resources:
+  AppLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/my-app
+      RetentionInDays: !FindInMap [EnvSettings, !Ref Env, Retention]
+      LogGroupClass: INFREQUENT_ACCESS
+
+  AppFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: my-app
+      Handler: app.handler
+      Architectures:
+        - !If [IsProd, arm64, x86_64]
+      Tags:
+        CostCenter: eng
+      EventInvokeConfig:
+        MaximumRetryAttempts: !If [IsProd, 0, 2]
+      Environment:
+        Variables:
+          POWERTOOLS_LOG_LEVEL: !If [IsProd, ERROR, DEBUG]
+          POWERTOOLS_LOGGER_LOG_EVENT: !If [IsProd, "false", "true"]
+          POWERTOOLS_LOGGER_SAMPLE_RATE: !FindInMap [EnvSettings, !Ref Env, SampleRate]
+
+  AsyncOmittedRetryFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: my-app
+      Handler: async.handler
+      Architectures: [arm64]
+      Tags:
+        CostCenter: eng
+      Events:
+        OnTopic:
+          Type: SNS
+          Properties:
+            Topic: arn:aws:sns:us-east-1:123456789012:my-topic

@@ -18,6 +18,7 @@ pub struct ErrorReporter {
 pub struct ErrorDetail {
     pub violation: Box<dyn Violation>,
     pub resource_name: String,
+    pub resource_type: Option<String>,
     pub cdk_path: Option<String>,
     pub file_path: String,
     pub line: Option<usize>,
@@ -26,33 +27,17 @@ pub struct ErrorDetail {
 }
 
 impl ErrorDetail {
-    pub fn new(
-        violation: Box<dyn Violation>,
-        resource_name: String,
-        cdk_path: Option<String>,
-        file_path: String,
-        line: Option<usize>,
-        environment: String,
-        environment_tier: EnvTier,
-    ) -> Self {
-        Self {
-            violation,
-            resource_name,
-            cdk_path,
-            file_path,
-            line,
-            environment,
-            environment_tier,
-        }
-    }
-
     pub fn display_resource(&self) -> &str {
         self.cdk_path.as_deref().unwrap_or(&self.resource_name)
     }
 }
 
+pub const JSON_SCHEMA_VERSION: &str = "1.0";
+
 #[derive(Debug, Serialize)]
 pub struct JsonReport {
+    pub schema_version: &'static str,
+    pub tool_version: &'static str,
     pub summary: JsonExecutiveSummary,
     pub findings: Vec<JsonFinding>,
 }
@@ -94,16 +79,14 @@ pub struct JsonFinding {
     pub environment_tier: EnvTier,
     pub resource: String,
     pub resource_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_type: Option<String>,
     pub cdk_path: Option<String>,
     pub file: String,
     pub line: Option<usize>,
     pub message: String,
     pub fixed_monthly_savings_usd: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_usage_monthly_savings_usd: Option<f64>,
     pub rate_reduction_percent: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub unit_rate_delta: Option<String>,
     pub pricing_explanation: String,
     pub safety_checks: Vec<String>,
@@ -193,21 +176,23 @@ impl ErrorReporter {
         &mut self,
         violation: Box<dyn Violation>,
         resource_name: &str,
+        resource_type: Option<&str>,
         cdk_path: Option<&str>,
         line: Option<usize>,
     ) {
         self.scanned_environments
             .entry(self.current_environment.clone())
             .or_insert(self.current_env_tier);
-        let error_detail = ErrorDetail::new(
+        let error_detail = ErrorDetail {
             violation,
-            resource_name.to_string(),
-            cdk_path.map(|s| s.to_string()),
-            self.current_file_path.clone(),
+            resource_name: resource_name.to_string(),
+            resource_type: resource_type.map(|s| s.to_string()),
+            cdk_path: cdk_path.map(|s| s.to_string()),
+            file_path: self.current_file_path.clone(),
             line,
-            self.current_environment.clone(),
-            self.current_env_tier,
-        );
+            environment: self.current_environment.clone(),
+            environment_tier: self.current_env_tier,
+        };
         self.errors.push(error_detail);
     }
 
@@ -572,6 +557,7 @@ impl ErrorReporter {
                 environment_tier: e.environment_tier,
                 resource: e.display_resource().to_string(),
                 resource_id: e.resource_name.clone(),
+                resource_type: e.resource_type.clone(),
                 cdk_path: e.cdk_path.clone(),
                 file: e.file_path.clone(),
                 line: e.line,
@@ -588,8 +574,14 @@ impl ErrorReporter {
             })
             .collect();
 
-        let report = JsonReport { summary, findings };
-        serde_json::to_string_pretty(&report)
-            .unwrap_or_else(|_| "{\"summary\":{},\"findings\":[]}".to_string())
+        let report = JsonReport {
+            schema_version: JSON_SCHEMA_VERSION,
+            tool_version: env!("CARGO_PKG_VERSION"),
+            summary,
+            findings,
+        };
+        serde_json::to_string_pretty(&report).unwrap_or_else(|_| {
+            "{\"schema_version\":\"1.0\",\"summary\":{},\"findings\":[]}".to_string()
+        })
     }
 }

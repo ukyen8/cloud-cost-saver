@@ -8,35 +8,27 @@ use std::path::Path;
 
 const MAX_INTRINSIC_DEPTH: usize = 32;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct CloudFormation {
-    #[serde(
-        rename = "AWSTemplateFormatVersion",
-        default,
-        deserialize_with = "deserialize_optional_string_lossy"
-    )]
+    #[serde(rename = "AWSTemplateFormatVersion")]
     pub awstemplate_format_version: Option<String>,
-    #[serde(
-        rename = "Description",
-        default,
-        deserialize_with = "deserialize_optional_string_lossy"
-    )]
+    #[serde(rename = "Description")]
     pub description: Option<String>,
-    #[serde(rename = "Transform", default)]
+    #[serde(rename = "Transform")]
     pub transform: Option<serde_yaml::Value>,
-    #[serde(rename = "Metadata", default)]
+    #[serde(rename = "Metadata")]
     pub metadata: Option<serde_yaml::Value>,
-    #[serde(rename = "Parameters", default)]
+    #[serde(rename = "Parameters")]
     pub parameters: Option<HashMap<String, Parameter>>,
-    #[serde(rename = "Mappings", default)]
+    #[serde(rename = "Mappings")]
     pub mappings: Option<HashMap<String, Mapping>>,
-    #[serde(rename = "Globals", default)]
+    #[serde(rename = "Globals")]
     pub globals: Option<Globals>,
-    #[serde(rename = "Conditions", default)]
+    #[serde(rename = "Conditions")]
     pub conditions: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "Resources", default)]
+    #[serde(rename = "Resources")]
     pub resources: Option<IndexMap<String, Resource>>,
-    #[serde(rename = "Outputs", default)]
+    #[serde(rename = "Outputs")]
     pub outputs: Option<HashMap<String, Output>>,
     #[serde(flatten)]
     pub other: HashMap<String, serde_yaml::Value>,
@@ -859,34 +851,52 @@ fn collect_suppression_values(value: &serde_yaml::Value, out: &mut HashSet<Strin
     }
 }
 
-fn deserialize_optional_string_lossy<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let val = Option::<serde_yaml::Value>::deserialize(deserializer)?;
-    Ok(val.and_then(|v| match v {
+fn value_to_lossy_string(val: serde_yaml::Value) -> Option<String> {
+    match val {
         serde_yaml::Value::Null => None,
         serde_yaml::Value::String(s) => Some(s),
         serde_yaml::Value::Number(n) => Some(n.to_string()),
         serde_yaml::Value::Bool(b) => Some(b.to_string()),
         _ => None,
-    }))
+    }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+fn value_to_string_map(val: serde_yaml::Value) -> Option<HashMap<String, serde_yaml::Value>> {
+    match val {
+        serde_yaml::Value::Mapping(m) => Some(
+            m.into_iter()
+                .filter_map(|(k, v)| value_as_string(&k).map(|ks| (ks, v)))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct Parameter {
-    #[serde(rename = "Type", default)]
+    #[serde(rename = "Type")]
     pub type_: Option<String>,
-    #[serde(rename = "Default", default)]
+    #[serde(rename = "Default")]
     pub default: Option<serde_yaml::Value>,
-    #[serde(
-        rename = "Description",
-        default,
-        deserialize_with = "deserialize_optional_string_lossy"
-    )]
+    #[serde(rename = "Description")]
     pub description: Option<String>,
     #[serde(flatten)]
     pub other: HashMap<String, serde_yaml::Value>,
+}
+
+impl Parameter {
+    fn from_yaml_value(val: serde_yaml::Value) -> Option<Self> {
+        let mut map = value_to_string_map(val)?;
+        let type_ = map.remove("Type").and_then(value_to_lossy_string);
+        let default = map.remove("Default").filter(|v| !v.is_null());
+        let description = map.remove("Description").and_then(value_to_lossy_string);
+        Some(Self {
+            type_,
+            default,
+            description,
+            other: map,
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -917,38 +927,161 @@ fn mapping_get_lossy<'a>(
     None
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct Output {
-    #[serde(
-        rename = "Description",
-        default,
-        deserialize_with = "deserialize_optional_string_lossy"
-    )]
+    #[serde(rename = "Description")]
     pub description: Option<String>,
-    #[serde(rename = "Value", default)]
+    #[serde(rename = "Value")]
     pub value: Option<serde_yaml::Value>,
-    #[serde(rename = "Export", default)]
+    #[serde(rename = "Export")]
     pub export: Option<serde_yaml::Value>,
-    #[serde(rename = "Condition", default)]
+    #[serde(rename = "Condition")]
     pub condition: Option<String>,
     #[serde(flatten)]
     pub other: HashMap<String, serde_yaml::Value>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+impl Output {
+    fn from_yaml_value(val: serde_yaml::Value) -> Option<Self> {
+        let mut map = value_to_string_map(val)?;
+        let description = map.remove("Description").and_then(value_to_lossy_string);
+        let value = map.remove("Value").filter(|v| !v.is_null());
+        let export = map.remove("Export").filter(|v| !v.is_null());
+        let condition = map.remove("Condition").and_then(value_to_lossy_string);
+        Some(Self {
+            description,
+            value,
+            export,
+            condition,
+            other: map,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct Globals {
-    #[serde(rename = "Function", default)]
+    #[serde(rename = "Function")]
     pub function: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "Api", default)]
+    #[serde(rename = "Api")]
     pub api: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "HttpApi", default)]
+    #[serde(rename = "HttpApi")]
     pub http_api: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "StateMachine", default)]
+    #[serde(rename = "StateMachine")]
     pub state_machine: Option<HashMap<String, serde_yaml::Value>>,
-    #[serde(rename = "SimpleTable", default)]
+    #[serde(rename = "SimpleTable")]
     pub simple_table: Option<HashMap<String, serde_yaml::Value>>,
     #[serde(flatten)]
     pub other: HashMap<String, serde_yaml::Value>,
+}
+
+impl Globals {
+    fn from_yaml_value(val: serde_yaml::Value) -> Option<Self> {
+        let mut map = value_to_string_map(val)?;
+        let function = map.remove("Function").and_then(value_to_string_map);
+        let api = map.remove("Api").and_then(value_to_string_map);
+        let http_api = map.remove("HttpApi").and_then(value_to_string_map);
+        let state_machine = map.remove("StateMachine").and_then(value_to_string_map);
+        let simple_table = map.remove("SimpleTable").and_then(value_to_string_map);
+        Some(Self {
+            function,
+            api,
+            http_api,
+            state_machine,
+            simple_table,
+            other: map,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for CloudFormation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Deserializing into IndexMap<String, Value> first avoids serde's `#[serde(flatten)]`
+        // Content buffer, which otherwise fails on YAML tags (`!Ref`, `!Sub`, `!ValueOf`, `!Select`)
+        // inside Rules, Outputs, Parameters, Globals, or custom top-level sections.
+        let mut map = IndexMap::<String, serde_yaml::Value>::deserialize(deserializer)?;
+
+        let awstemplate_format_version = map
+            .shift_remove("AWSTemplateFormatVersion")
+            .and_then(value_to_lossy_string);
+        let description = map
+            .shift_remove("Description")
+            .and_then(value_to_lossy_string);
+        let transform = map.shift_remove("Transform").filter(|v| !v.is_null());
+        let metadata = map.shift_remove("Metadata").filter(|v| !v.is_null());
+
+        let parameters = map.shift_remove("Parameters").and_then(|val| {
+            let m = value_to_string_map(val)?;
+            Some(
+                m.into_iter()
+                    .filter_map(|(k, v)| Parameter::from_yaml_value(v).map(|p| (k, p)))
+                    .collect(),
+            )
+        });
+
+        let mappings = map.shift_remove("Mappings").and_then(|val| {
+            let m = value_to_string_map(val)?;
+            Some(m.into_iter().map(|(k, v)| (k, Mapping(v))).collect())
+        });
+
+        let globals = map
+            .shift_remove("Globals")
+            .and_then(Globals::from_yaml_value);
+
+        let conditions = map.shift_remove("Conditions").and_then(value_to_string_map);
+
+        let resources = match map.shift_remove("Resources") {
+            Some(serde_yaml::Value::Mapping(res_map)) => {
+                let mut parsed_resources = IndexMap::with_capacity(res_map.len());
+                for (k, v) in res_map {
+                    let Some(key_str) = value_as_string(&k) else {
+                        continue;
+                    };
+                    // AWS::LanguageExtensions allows `Fn::ForEach::*` / `Fn::Transform` macro keys
+                    // or conditional `Fn::If` wrappers directly under `Resources`.
+                    if key_str.starts_with("Fn::") || extract_intrinsic(&v).is_some() {
+                        continue;
+                    }
+                    let res: Resource =
+                        serde_yaml::from_value(v).map_err(serde::de::Error::custom)?;
+                    parsed_resources.insert(key_str, res);
+                }
+                Some(parsed_resources)
+            }
+            Some(serde_yaml::Value::Null) | None => None,
+            Some(other) => {
+                return Err(serde::de::Error::custom(format!(
+                    "Expected 'Resources' to be a mapping, found {:?}",
+                    other
+                )));
+            }
+        };
+
+        let outputs = map.shift_remove("Outputs").and_then(|val| {
+            let m = value_to_string_map(val)?;
+            Some(
+                m.into_iter()
+                    .filter_map(|(k, v)| Output::from_yaml_value(v).map(|o| (k, o)))
+                    .collect(),
+            )
+        });
+
+        Ok(CloudFormation {
+            awstemplate_format_version,
+            description,
+            transform,
+            metadata,
+            parameters,
+            mappings,
+            globals,
+            conditions,
+            resources,
+            outputs,
+            other: map.into_iter().collect(),
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1027,12 +1160,64 @@ pub enum AWSResourceType {
     Unknown(String),
 }
 
+impl AWSResourceType {
+    pub fn as_cfn_type_str(&self) -> &str {
+        match self {
+            Self::LambdaFunction => "AWS::Lambda::Function",
+            Self::LambdaServerlessFunction => "AWS::Serverless::Function",
+            Self::LambdaEventInvokeConfig => "AWS::Lambda::EventInvokeConfig",
+            Self::EC2VPCEndpoint => "AWS::EC2::VPCEndpoint",
+            Self::EC2NatGateway => "AWS::EC2::NatGateway",
+            Self::EC2Subnet => "AWS::EC2::Subnet",
+            Self::EC2Volume => "AWS::EC2::Volume",
+            Self::EC2LaunchTemplate => "AWS::EC2::LaunchTemplate",
+            Self::EC2Instance => "AWS::EC2::Instance",
+            Self::AutoScalingLaunchConfiguration => "AWS::AutoScaling::LaunchConfiguration",
+            Self::ApplicationAutoScalingScalableTarget => {
+                "AWS::ApplicationAutoScaling::ScalableTarget"
+            }
+            Self::CloudWatch => "AWS::Logs::LogGroup",
+            Self::CustomLogRetention => "Custom::LogRetention",
+            Self::RDSDBCluster => "AWS::RDS::DBCluster",
+            Self::RDSDBInstance => "AWS::RDS::DBInstance",
+            Self::RDSDBProxy => "AWS::RDS::DBProxy",
+            Self::RDSDBProxyTargetGroup => "AWS::RDS::DBProxyTargetGroup",
+            Self::DynamoDBTable => "AWS::DynamoDB::Table",
+            Self::DynamoDBGlobalTable => "AWS::DynamoDB::GlobalTable",
+            Self::ServerlessSimpleTable => "AWS::Serverless::SimpleTable",
+            Self::ApiGatewayRestApi => "AWS::ApiGateway::RestApi",
+            Self::ServerlessApi => "AWS::Serverless::Api",
+            Self::ApiGatewayStage => "AWS::ApiGateway::Stage",
+            Self::ApiGatewayDeployment => "AWS::ApiGateway::Deployment",
+            Self::ApiGatewayMethod => "AWS::ApiGateway::Method",
+            Self::ApiGatewayUsagePlan => "AWS::ApiGateway::UsagePlan",
+            Self::ApiGatewayApiKey => "AWS::ApiGateway::ApiKey",
+            Self::ApiGatewayRequestValidator => "AWS::ApiGateway::RequestValidator",
+            Self::WAFWebACLAssociation => "AWS::WAFv2::WebACLAssociation",
+            Self::S3Bucket => "AWS::S3::Bucket",
+            Self::SecretsManagerSecret => "AWS::SecretsManager::Secret",
+            Self::SecretsManagerRotationSchedule => "AWS::SecretsManager::RotationSchedule",
+            Self::SecretsManagerResourcePolicy => "AWS::SecretsManager::ResourcePolicy",
+            Self::Unknown(raw) => raw.as_str(),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for AWSResourceType {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        let cfn_type = String::deserialize(deserializer)?;
+        let raw_val = serde_yaml::Value::deserialize(deserializer)?;
+        let Some(cfn_type) = raw_val.as_str().map(|s| s.to_string()) else {
+            // Support macro/module resource types such as `{"Rain::Module": "..."}` or `!If`
+            let macro_name = raw_val
+                .as_mapping()
+                .and_then(|m| m.keys().next())
+                .and_then(value_as_string)
+                .unwrap_or_else(|| "Custom::MacroResource".to_string());
+            return Ok(Self::Unknown(macro_name));
+        };
         let resource_type = match cfn_type.to_uppercase().as_str() {
             "AWS::LAMBDA::FUNCTION" => Self::LambdaFunction,
             "AWS::SERVERLESS::FUNCTION" => Self::LambdaServerlessFunction,
@@ -1327,8 +1512,11 @@ mod test {
 
     #[test]
     fn test_parse_cloudformation() {
-        let cloudformation =
-            parse_cloudformation("src/fixtures/aws/cfn-parsing-test.yaml").unwrap();
+        let cloudformation = parse_cloudformation(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sam/globals-and-mappings.yaml"
+        ))
+        .unwrap();
         assert_eq!(
             cloudformation.awstemplate_format_version,
             Some("2010-09-09".to_string())
@@ -1346,9 +1534,16 @@ mod test {
 
     #[test]
     fn test_resolve_parameters() {
-        let mut cloudformation =
-            parse_cloudformation("src/fixtures/aws/cfn-parsing-test.yaml").unwrap();
-        let samconfig = parse_samconfig("src/fixtures/aws/samconfig.toml").unwrap();
+        let mut cloudformation = parse_cloudformation(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sam/globals-and-mappings.yaml"
+        ))
+        .unwrap();
+        let samconfig = parse_samconfig(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sam/samconfig-default-prod.toml"
+        ))
+        .unwrap();
         cloudformation.resolve_parameters(Some(&samconfig), "default");
         let parameters = cloudformation.parameters.unwrap();
         let database_name = parameters.get("DatabaseName").unwrap();
@@ -1415,7 +1610,11 @@ mod test {
 
     #[test]
     fn test_parse_samconfig() {
-        let samconfig = parse_samconfig("src/fixtures/aws/samconfig.toml").unwrap();
+        let samconfig = parse_samconfig(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sam/samconfig-default-prod.toml"
+        ))
+        .unwrap();
         assert_eq!(samconfig.version, Some("0.1".to_string()));
         assert_eq!(samconfig.environments.len(), 2);
         let default_env = samconfig.environments.get("default").unwrap();

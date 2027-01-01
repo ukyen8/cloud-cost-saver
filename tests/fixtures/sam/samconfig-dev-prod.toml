@@ -1,0 +1,10 @@
+version = 0.1
+
+[dev.deploy.parameters]
+capabilities = ["CAPABILITY_IAM", "CAPABILITY_NAMED_IAM"]
+parameter_overrides = ["Env=dev"]
+
+[prod.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "Env=prod"
+resolve_s3 = true

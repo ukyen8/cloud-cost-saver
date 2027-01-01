@@ -42,5 +42,6 @@ pub(crate) fn report_violation<L: LineMarker>(
     }
 
     let cdk_path = resource.and_then(|r| r.cdk_path.as_deref());
-    error_reporter.add_error(violation, resource_key, cdk_path, line);
+    let resource_type = resource.map(|r| r.type_.as_cfn_type_str());
+    error_reporter.add_error(violation, resource_key, resource_type, cdk_path, line);
 }

@@ -1,0 +1,6 @@
+version = 0.1
+[dev.deploy.parameters]
+parameter_overrides = "Stage=dev"
+
+[prod.deploy.parameters]
+parameter_overrides = "Stage=prod"

@@ -1,0 +1,17 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Resources:
+  FnLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/advisory-only-fn
+      RetentionInDays: 14
+      LogGroupClass: INFREQUENT_ACCESS
+  AdvisoryFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: advisory-only-fn
+      Handler: index.handler
+      Architectures: [x86_64]
+      Tags:
+        - Key: CostCenter
+          Value: core

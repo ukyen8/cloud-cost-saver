@@ -1,0 +1,35 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::LanguageExtensions
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  Subnets:
+    Type: List<AWS::EC2::Subnet::Id>
+Rules:
+  SubnetsInVPC:
+    Assertions:
+      - Assert:
+          Fn::EachMemberEquals:
+            - !ValueOf [Subnets, VpcId]
+            - !Ref VpcId
+        AssertDescription: All subnets must be in VPC
+Resources:
+  'Fn::ForEach::LoopBuckets':
+    - Identifier
+    - [A, B]
+    - 'DynamicBucket${Identifier}':
+        Type: AWS::S3::Bucket
+  RainIncludedStorage:
+    Type:
+      Rain::Module: "../../modules/storage.yml"
+    Properties:
+      BucketPrefix: test
+  RealVersionedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+Outputs:
+  BucketArn:
+    Description: Arn
+    Value: !GetAtt RealVersionedBucket.Arn

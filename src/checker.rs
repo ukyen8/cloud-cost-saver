@@ -281,7 +281,11 @@ mod tests_cfn {
             let mut config = blank_config();
             config.cloudformation.enable_rule(rule_type, config_detail);
 
-            let full_path = format!("src/fixtures/aws/{}", template_name);
+            let full_path = format!(
+                "{}/tests/fixtures/{}",
+                env!("CARGO_MANIFEST_DIR"),
+                template_name
+            );
             let mut parsed_cfn = parse_cloudformation(&full_path).unwrap();
             parsed_cfn.resolve_parameters(None, "default");
             let line_marker = get_yaml_line_marker(&full_path).unwrap();
@@ -308,7 +312,7 @@ mod tests_cfn {
 
     #[rstest]
     #[case(
-        "cfn-testing.yaml",
+        "cfn/lambda-and-logs.yaml",
         RuleType::LAMBDA_003,
         Some(RuleTypeConfigDetail::Values {
             values: vec![String::from("tag1")]
@@ -316,13 +320,13 @@ mod tests_cfn {
         LambdaViolation::MissingTag
     )]
     #[case(
-        "cfn-testing.yaml",
+        "cfn/lambda-and-logs.yaml",
         RuleType::LAMBDA_002,
         None,
         LambdaViolation::ARMArchitecture
     )]
     #[case(
-        "cfn-testing.yaml",
+        "cfn/lambda-and-logs.yaml",
         RuleType::LAMBDA_001,
         None,
         LambdaViolation::MissingLogGroup
@@ -347,7 +351,7 @@ mod tests_cfn {
 
     #[rstest]
     #[case(
-        "cfn-lambda-examples.yaml",
+        "sam/powertools-globals.yaml",
         RuleType::LAMBDA_004,
         Some(RuleTypeConfigDetail::Threshold { threshold: ThresholdValue::Int(0) }),
         LambdaViolation::MaximumRetryAttempts
@@ -372,7 +376,7 @@ mod tests_cfn {
 
     #[rstest]
     #[case(
-        "cfn-lambda-examples.yaml",
+        "sam/powertools-globals.yaml",
         RuleType::LAMBDA_007,
         Some(RuleTypeConfigDetail::Threshold { threshold: ThresholdValue::Float(0.5) }),
         LambdaViolation::PowertoolsLoggerSampleRate
@@ -394,14 +398,14 @@ mod tests_cfn {
 
     #[rstest]
     #[case(
-        "cfn-testing.yaml",
+        "cfn/lambda-and-logs.yaml",
         RuleType::CW_001,
         Some(RuleTypeConfigDetail::Threshold { threshold: ThresholdValue::Int(14) }),
         CloudWatchViolation::LogRetentionTooLong { current_days: 30, target_days: 14 },
         "MyLogGroup"
     )]
     #[case(
-        "cfn-testing.yaml",
+        "cfn/lambda-and-logs.yaml",
         RuleType::CW_002,
         None,
         CloudWatchViolation::NoLogRetention,
@@ -425,7 +429,7 @@ mod tests_cfn {
 
     #[rstest]
     #[case(
-        "cfn-testing.yaml",
+        "cfn/lambda-and-logs.yaml",
         RuleType::CW_003,
         None,
         CloudWatchViolation::InfrequentAccessLogGroupClass
@@ -450,7 +454,7 @@ mod tests_cfn {
 
     #[rstest]
     #[case(
-        "cfn-advanced-cost.yaml",
+        "cfn/lambda-vpc-and-concurrency.yaml",
         RuleType::LAMBDA_008,
         None,
         LambdaViolation::NoVPCGatewayEndpoint
@@ -472,7 +476,11 @@ mod tests_cfn {
 
     #[test]
     fn test_lambda_009() {
-        let mut context = TestContext::new("cfn-advanced-cost.yaml", RuleType::LAMBDA_009, None);
+        let mut context = TestContext::new(
+            "cfn/lambda-vpc-and-concurrency.yaml",
+            RuleType::LAMBDA_009,
+            None,
+        );
         context.run();
 
         let v = LambdaViolation::StaticProvisionedConcurrencyWithoutAutoScaling {
@@ -490,7 +498,11 @@ mod tests_cfn {
 
     #[test]
     fn test_preset_minimal_vs_recommended_vs_strict() {
-        let mut min_ctx = TestContext::new("cfn-advanced-cost.yaml", RuleType::LAMBDA_001, None);
+        let mut min_ctx = TestContext::new(
+            "cfn/lambda-vpc-and-concurrency.yaml",
+            RuleType::LAMBDA_001,
+            None,
+        );
         min_ctx.config.cloudformation.apply_preset(Preset::Minimal);
         min_ctx.run();
         let min_text = min_ctx.error_reporter.render_text();
@@ -498,7 +510,11 @@ mod tests_cfn {
         assert!(!min_text.contains("LAMBDA-002"));
         assert!(min_text.contains("LAMBDA-009"));
 
-        let mut rec_ctx = TestContext::new("cfn-advanced-cost.yaml", RuleType::LAMBDA_001, None);
+        let mut rec_ctx = TestContext::new(
+            "cfn/lambda-vpc-and-concurrency.yaml",
+            RuleType::LAMBDA_001,
+            None,
+        );
         rec_ctx
             .config
             .cloudformation
@@ -509,7 +525,11 @@ mod tests_cfn {
         assert!(rec_text.contains("LAMBDA-002"));
         assert!(rec_text.contains("LAMBDA-009"));
 
-        let mut strict_ctx = TestContext::new("cfn-advanced-cost.yaml", RuleType::LAMBDA_001, None);
+        let mut strict_ctx = TestContext::new(
+            "cfn/lambda-vpc-and-concurrency.yaml",
+            RuleType::LAMBDA_001,
+            None,
+        );
         strict_ctx
             .config
             .cloudformation

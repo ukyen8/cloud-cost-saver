@@ -1,0 +1,9 @@
+{
+  "Resources": {
+    "DevNat1": {
+      "Type": "AWS::EC2::NatGateway",
+      "Metadata": { "aws:cdk:path": "Networking-Dev/Vpc/PublicSubnet1/NATGateway" },
+      "Properties": { "SubnetId": "sub-1" }
+    }
+  }
+}

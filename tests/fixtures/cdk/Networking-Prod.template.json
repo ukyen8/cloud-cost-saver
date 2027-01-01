@@ -1,0 +1,9 @@
+{
+  "Resources": {
+    "ProdNat1": {
+      "Type": "AWS::EC2::NatGateway",
+      "Metadata": { "aws:cdk:path": "Networking-Prod/Vpc/PublicSubnet1/NATGateway" },
+      "Properties": { "SubnetId": "sub-1" }
+    }
+  }
+}

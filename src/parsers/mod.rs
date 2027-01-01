@@ -480,11 +480,13 @@ fn collect_templates_recursive(
         let name = file_name.to_string_lossy();
 
         if entry_path.is_dir() {
-            // Skip CDK asset bundles and common non-template directories
+            // Skip CDK asset bundles, Cookiecutter template dirs, and common non-template directories
             if name.starts_with("asset.")
                 || name.starts_with('.')
+                || name.contains("{{")
                 || name == "node_modules"
                 || name == "target"
+                || name == "__snapshots__"
             {
                 continue;
             }
@@ -492,12 +494,16 @@ fn collect_templates_recursive(
             continue;
         }
 
-        if name.ends_with(".template.json") {
+        if name.contains("{{") {
+            continue;
+        }
+
+        if name.ends_with(".template.json") && looks_like_cfn_template(&entry_path) {
             cdk_templates.push(entry_path);
             continue;
         }
 
-        // Skip known non-template files
+        // Skip known non-CloudFormation config files
         if matches!(
             name.as_ref(),
             "manifest.json"
@@ -507,6 +513,14 @@ fn collect_templates_recursive(
                 | "package.json"
                 | "package-lock.json"
                 | "tsconfig.json"
+                | "serverless.yml"
+                | "serverless.yaml"
+                | "buildspec.yml"
+                | "buildspec.yaml"
+                | "appspec.yml"
+                | "appspec.yaml"
+                | "docker-compose.yml"
+                | "docker-compose.yaml"
         ) {
             continue;
         }
@@ -525,12 +539,52 @@ fn collect_templates_recursive(
 }
 
 fn looks_like_cfn_template(path: &Path) -> bool {
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(raw_content) = fs::read_to_string(path) else {
         return false;
     };
-    content.contains("AWSTemplateFormatVersion")
-        || content.contains("\"Resources\"")
-        || content
-            .lines()
-            .any(|l| l.trim_start().starts_with("Resources:"))
+    let content = raw_content.strip_prefix('\u{feff}').unwrap_or(&raw_content);
+
+    // Skip unrendered Jinja / Cookiecutter generator templates (preserve CFN `{{resolve:...}}`)
+    if content.contains("{{cookiecutter")
+        || content.contains("{{ cookiecutter")
+        || content.contains("{%")
+    {
+        return false;
+    }
+
+    let trimmed = content.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let is_json = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".json"))
+        || trimmed.starts_with('{');
+
+    if is_json {
+        return trimmed.starts_with('{')
+            && (content.contains("\"Resources\"")
+                || content.contains("\"AWSTemplateFormatVersion\""));
+    }
+
+    // YAML CloudFormation / SAM template: verify first meaningful line is a top-level mapping key
+    // (rejecting captured CLI build output) and require a column-0 `Resources:` or `AWSTemplateFormatVersion`.
+    let first_meaningful = content.lines().find(|line| {
+        let t = line.trim();
+        !t.is_empty() && !t.starts_with('#') && t != "---" && !t.starts_with("%YAML")
+    });
+    let Some(first_line) = first_meaningful else {
+        return false;
+    };
+    if first_line.starts_with(' ') || first_line.starts_with('\t') || !first_line.contains(':') {
+        return false;
+    }
+
+    content.lines().any(|line| {
+        line.starts_with("Resources:")
+            || line.starts_with("\"Resources\":")
+            || line.starts_with("'Resources':")
+            || line.starts_with("AWSTemplateFormatVersion")
+    })
 }

@@ -1,0 +1,23 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Resources": {
+    "InvokeCfgOmitted": {
+      "Type": "AWS::Lambda::EventInvokeConfig",
+      "Metadata": {
+        "aws:cdk:path": "AsyncStack/OmittedRetries/Resource"
+      },
+      "Properties": {
+        "FunctionName": "my-fn",
+        "Qualifier": "$LATEST"
+      }
+    },
+    "InvokeCfgZero": {
+      "Type": "AWS::Lambda::EventInvokeConfig",
+      "Properties": {
+        "FunctionName": "my-fn-2",
+        "Qualifier": "$LATEST",
+        "MaximumRetryAttempts": 0
+      }
+    }
+  }
+}

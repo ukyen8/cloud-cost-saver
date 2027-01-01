@@ -1,0 +1,15 @@
+{
+  "Metadata": {
+    "ccs": {
+      "ignore": ["*"]
+    }
+  },
+  "Resources": {
+    "MyFn": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Handler": "index.handler"
+      }
+    }
+  }
+}
