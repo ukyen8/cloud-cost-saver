@@ -1,6 +1,6 @@
 [package]
 name = "cloud-cost-saver"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 default-run = "cloud-cost-saver"
 description = "Fast, offline AWS CloudFormation, SAM, and CDK FinOps cost optimizer"

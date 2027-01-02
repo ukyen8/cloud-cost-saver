@@ -68,3 +68,74 @@ fn test_file_level_and_template_metadata_suppressions() {
     let json_report: Value = serde_json::from_slice(&out_json.stdout).unwrap();
     assert!(json_report["findings"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn test_stale_and_unknown_ccs_ignore_warnings_preserve_clean_json_and_multienv() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stale_yaml = dir.path().join("stale.yaml");
+    std::fs::write(
+        &stale_yaml,
+        r#"AWSTemplateFormatVersion: '2010-09-09'
+Resources:
+  # ccs-ignore: LAMBDA-002, S3-999 -- already migrated to arm64 + typo rule
+  CleanArmFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: clean-fn
+      Handler: index.handler
+      Architectures: [arm64]
+  CleanFnLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/clean-fn
+      RetentionInDays: 14
+      LogGroupClass: INFREQUENT_ACCESS
+"#,
+    )
+    .unwrap();
+
+    // 1. Clean template with 2 unused/unknown directives exits 0, emits pure JSON on stdout, and warns on stderr
+    let out = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            stale_yaml.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Warning: Unused ccs-ignore directive 'LAMBDA-002'"));
+    assert!(stderr.contains("Warning: Unused ccs-ignore directive 'S3-999'"));
+
+    let report: Value = serde_json::from_slice(&out.stdout).expect("stdout must remain valid JSON");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+    let unused = report["unused_suppressions"].as_array().unwrap();
+    assert_eq!(unused.len(), 2);
+    assert_eq!(unused[0]["code"], "LAMBDA-002");
+    assert_eq!(unused[0]["line"], 3);
+    assert_eq!(unused[1]["code"], "S3-999");
+    assert_eq!(unused[1]["reason"], "unknown rule ID");
+
+    // 2. Under `--preset minimal` where LAMBDA-002 is disabled, do NOT nag about LAMBDA-002 (only unknown S3-999)
+    let out_min = ccs_bin()
+        .args([
+            "scan",
+            "-t",
+            stale_yaml.to_str().unwrap(),
+            "--preset",
+            "minimal",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_min.status.code(), Some(0));
+    let min_report: Value = serde_json::from_slice(&out_min.stdout).unwrap();
+    let min_unused = min_report["unused_suppressions"].as_array().unwrap();
+    assert_eq!(min_unused.len(), 1);
+    assert_eq!(min_unused[0]["code"], "S3-999");
+}

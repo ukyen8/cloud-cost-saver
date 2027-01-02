@@ -344,3 +344,150 @@ fn test_cdk_multistack_imported_vpc_eliminates_lambda_008_false_positives() {
     let single_app_report: Value = serde_json::from_slice(&single_app_out.stdout).unwrap();
     assert_eq!(single_app_report["findings"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn test_cdk_authoring_source_location_resolved_across_json_text_and_html() {
+    let dir = TempDir::new().unwrap();
+    let cdk_out = dir.path().join("cdk.out");
+    fs::create_dir_all(&cdk_out).unwrap();
+
+    let ts_stack = dir.path().join("lib/storage-stack.ts");
+    let py_stack = dir.path().join("infra/queue_stack.py");
+
+    fs::write(
+        cdk_out.join("tree.json"),
+        format!(
+            r#"{{
+  "version": "tree-0.1",
+  "tree": {{
+    "id": "App",
+    "path": "",
+    "children": {{
+      "StorageStack": {{
+        "id": "StorageStack",
+        "path": "StorageStack",
+        "children": {{
+          "DataBucket": {{
+            "id": "DataBucket",
+            "path": "StorageStack/DataBucket",
+            "attributes": {{
+              "aws:cdk:metadata": [
+                {{
+                  "type": "aws:cdk:construct",
+                  "trace": [
+                    "new Bucket (/repo/node_modules/aws-cdk-lib/aws-s3/lib/bucket.js:810:12)",
+                    "new StorageStack ({}:19:20)"
+                  ]
+                }}
+              ]
+            }}
+          }}
+        }}
+      }}
+    }}
+  }}
+}}"#,
+            ts_stack.display()
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        cdk_out.join("manifest.json"),
+        format!(
+            r#"{{
+  "version": "36.0.0",
+  "artifacts": {{
+    "StorageStack": {{
+      "type": "aws:cloudformation:stack",
+      "metadata": {{
+        "/StorageStack/JobsQueue/Resource": [
+          {{
+            "type": "aws:cdk:logicalId",
+            "data": "JobsQueue1234",
+            "trace": [
+              "File \"/venv/site-packages/aws_cdk/aws_sqs/__init__.py\", line 90, in __init__",
+              "File \"{}\", line 33, in __init__"
+            ]
+          }}
+        ]
+      }}
+    }}
+  }}
+}}"#,
+            py_stack.display()
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        cdk_out.join("StorageStack.template.json"),
+        r#"{
+  "Resources": {
+    "DataBucketABCD": {
+      "Type": "AWS::S3::Bucket",
+      "Metadata": { "aws:cdk:path": "StorageStack/DataBucket/Resource" },
+      "Properties": {
+        "LifecycleConfiguration": {
+          "Rules": [{ "Id": "Abort", "Status": "Enabled", "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 } }]
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            { "ServerSideEncryptionByDefault": { "SSEAlgorithm": "aws:kms" } }
+          ]
+        }
+      }
+    },
+    "JobsQueue1234": {
+      "Type": "AWS::SQS::Queue",
+      "Metadata": { "aws:cdk:path": "StorageStack/JobsQueue/Resource" }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+
+    // 1. JSON includes resolved authoring `source_location` for both TypeScript and Python constructs
+    let json_out = crate::common::cloud_cost_saver_bin()
+        .args([
+            "scan",
+            "-t",
+            cdk_out.to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(json_out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    let s3_f = findings.iter().find(|f| f["code"] == "S3-002").unwrap();
+    assert_eq!(s3_f["source_location"], "lib/storage-stack.ts:19");
+    let sqs_f = findings.iter().find(|f| f["code"] == "SQS-001").unwrap();
+    assert_eq!(sqs_f["source_location"], "infra/queue_stack.py:33");
+
+    // 2. Text & HTML include authoring source location
+    let text_out = crate::common::cloud_cost_saver_bin()
+        .args(["scan", "-t", cdk_out.to_str().unwrap(), "--no-fail"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&text_out.stdout);
+    assert!(text.contains("Source:   lib/storage-stack.ts:19"));
+    assert!(text.contains("Source:   infra/queue_stack.py:33"));
+
+    let html_out = crate::common::cloud_cost_saver_bin()
+        .args([
+            "scan",
+            "-t",
+            cdk_out.to_str().unwrap(),
+            "--format",
+            "html",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    let html = String::from_utf8_lossy(&html_out.stdout);
+    assert!(html.contains("lib/storage-stack.ts:19"));
+    assert!(html.contains("infra/queue_stack.py:33"));
+}

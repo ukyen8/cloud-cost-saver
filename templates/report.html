@@ -444,6 +444,9 @@
                         {% if let Some(line) = violation.line %}
                         <span>Line: {{ line }}</span>
                         {% endif %}
+                        {% if let Some(src) = violation.source_location %}
+                        <span>Authoring Source: <span class="file-path">{{ src }}</span></span>
+                        {% endif %}
                     </div>
                 </li>
                 {% endfor %}

@@ -107,6 +107,13 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                         self.line_marker,
                     );
                 }
+                RuleType::LAMBDA_010 => {
+                    aws::lambda::check_lambda_event_source_mappings(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                    );
+                }
                 RuleType::CW_001 | RuleType::CW_002 => {
                     if !cw_retention_checked {
                         cw_retention_checked = true;
@@ -147,6 +154,14 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                         self.cloudformation,
                         self.error_reporter,
                         self.line_marker,
+                    );
+                }
+                RuleType::VPC_004 => {
+                    aws::vpc::check_vpc_flow_logs(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
                     );
                 }
                 RuleType::ECS_001 => {
@@ -198,6 +213,22 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                         self.env_tier,
                     );
                 }
+                RuleType::RDS_003 => {
+                    aws::rds::check_rds_storage_and_retention_hygiene(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                    );
+                }
+                RuleType::RDS_004 => {
+                    aws::rds::check_rds_graviton_instance_family(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                    );
+                }
                 RuleType::DDB_001 => {
                     aws::dynamodb::check_dynamodb_billing_and_autoscaling(
                         self.cloudformation,
@@ -243,6 +274,13 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                         self.line_marker,
                     );
                 }
+                RuleType::S3_002 => {
+                    aws::s3::check_s3_kms_bucket_key(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                    );
+                }
                 RuleType::EBS_001 => {
                     aws::ebs::check_ebs_gp2_volumes(
                         self.cloudformation,
@@ -255,6 +293,61 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                         self.cloudformation,
                         self.error_reporter,
                         self.line_marker,
+                    );
+                }
+                RuleType::ECR_001 => {
+                    aws::ecr::check_ecr_lifecycle_policy(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                    );
+                }
+                RuleType::EFS_001 => {
+                    aws::efs::check_efs_cost_hygiene(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                    );
+                }
+                RuleType::SQS_001 => {
+                    aws::sqs::check_sqs_queues(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                    );
+                }
+                RuleType::SFN_001 => {
+                    aws::stepfunctions::check_step_functions_express(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                    );
+                }
+                RuleType::KMS_001 => {
+                    aws::kms::check_kms_customer_managed_keys(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                    );
+                }
+                RuleType::KIN_001 => {
+                    aws::kinesis::check_kinesis_streams(
+                        self.cloudformation,
+                        rule_config,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                    );
+                }
+                RuleType::CF_001 => {
+                    aws::cloudfront::check_cloudfront_and_waf(
+                        self.cloudformation,
+                        rule_config,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
                     );
                 }
             }

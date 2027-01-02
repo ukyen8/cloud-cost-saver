@@ -1,17 +1,22 @@
-use crate::parsers::config::{ConfidenceTier, EnvTier, Preset, UsageTier};
+use crate::parsers::cdk_source::CdkSourceMap;
+use crate::parsers::config::{ConfidenceTier, EnvTier, Preset, RuleConfig, RuleType, UsageTier};
+use crate::parsers::SuppressionDirective;
 use crate::rules::violations::{round_cents, Remediation, Violation};
 use askama::Template;
 use indexmap::IndexMap;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct ErrorReporter {
     errors: Vec<ErrorDetail>,
     current_file_path: String,
+    current_cdk_source_map: Option<CdkSourceMap>,
     current_environment: String,
     current_env_tier: EnvTier,
     scanned_environments: IndexMap<String, EnvTier>,
     usage_tier: Option<UsageTier>,
+    used_suppressions: HashMap<String, HashSet<SuppressionDirective>>,
+    unused_suppressions: Vec<JsonUnusedSuppression>,
 }
 
 #[derive(Debug)]
@@ -20,10 +25,19 @@ pub struct ErrorDetail {
     pub resource_name: String,
     pub resource_type: Option<String>,
     pub cdk_path: Option<String>,
+    pub source_location: Option<String>,
     pub file_path: String,
     pub line: Option<usize>,
     pub environment: String,
     pub environment_tier: EnvTier,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct JsonUnusedSuppression {
+    pub code: String,
+    pub file: String,
+    pub line: usize,
+    pub reason: &'static str,
 }
 
 impl ErrorDetail {
@@ -46,6 +60,8 @@ pub struct JsonReport {
     pub pricing_updated_at: &'static str,
     pub summary: JsonExecutiveSummary,
     pub findings: Vec<JsonFinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unused_suppressions: Vec<JsonUnusedSuppression>,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +103,7 @@ pub struct JsonFinding {
     pub resource_id: String,
     pub resource_type: Option<String>,
     pub cdk_path: Option<String>,
+    pub source_location: Option<String>,
     pub file: String,
     pub line: Option<usize>,
     pub message: String,
@@ -150,6 +167,7 @@ struct ViolationView {
     after_yaml: String,
     cdk_hint: String,
     show_cdk_hint: bool,
+    source_location: Option<String>,
     file: String,
     line: Option<usize>,
 }
@@ -159,10 +177,13 @@ impl ErrorReporter {
         ErrorReporter {
             errors: Vec::new(),
             current_file_path: file_path.to_string(),
+            current_cdk_source_map: None,
             current_environment: "default".to_string(),
             current_env_tier: EnvTier::Prod,
             scanned_environments: IndexMap::new(),
             usage_tier: None,
+            used_suppressions: HashMap::new(),
+            unused_suppressions: Vec::new(),
         }
     }
 
@@ -171,8 +192,75 @@ impl ErrorReporter {
         self
     }
 
-    pub fn set_current_file(&mut self, file_path: &str) {
+    pub fn set_current_file(&mut self, file_path: &str, cdk_source_map: Option<CdkSourceMap>) {
         self.current_file_path = file_path.to_string();
+        self.current_cdk_source_map = cdk_source_map;
+    }
+
+    pub fn resolve_cdk_source(
+        &self,
+        cdk_path: Option<&str>,
+        inline_metadata_source: Option<&str>,
+    ) -> Option<String> {
+        match &self.current_cdk_source_map {
+            Some(map) => map.resolve(cdk_path, inline_metadata_source),
+            None => inline_metadata_source.map(|s| s.to_string()),
+        }
+    }
+
+    pub fn record_used_suppressions(&mut self, directives: &[SuppressionDirective]) {
+        let entry = self
+            .used_suppressions
+            .entry(self.current_file_path.clone())
+            .or_default();
+        for dir in directives {
+            entry.insert(dir.clone());
+        }
+    }
+
+    pub fn finalize_unused_suppressions(
+        &mut self,
+        file_path: &str,
+        declared: &[SuppressionDirective],
+        rule_config: &RuleConfig,
+    ) -> Vec<JsonUnusedSuppression> {
+        let used = self.used_suppressions.get(file_path);
+        let any_rule_enabled = RuleType::iter_enabled_any(rule_config);
+        let mut newly_found = Vec::new();
+
+        for dir in declared {
+            if used.is_some_and(|set| set.contains(dir)) {
+                continue;
+            }
+
+            let reason = if dir.code == "*" {
+                if !any_rule_enabled {
+                    continue;
+                }
+                "no violation was suppressed by wildcard directive"
+            } else {
+                match dir.code.parse::<RuleType>() {
+                    Ok(rt) => {
+                        if !rule_config.enabled(rt) {
+                            continue;
+                        }
+                        "no matching violation was suppressed"
+                    }
+                    Err(_) => "unknown rule ID",
+                }
+            };
+
+            let item = JsonUnusedSuppression {
+                code: dir.code.clone(),
+                file: file_path.to_string(),
+                line: dir.comment_line,
+                reason,
+            };
+            self.unused_suppressions.push(item.clone());
+            newly_found.push(item);
+        }
+
+        newly_found
     }
 
     pub fn set_current_environment(&mut self, environment: &str, tier: EnvTier) {
@@ -182,12 +270,13 @@ impl ErrorReporter {
             .insert(environment.to_string(), tier);
     }
 
-    pub fn add_error(
+    pub fn add_error_with_source(
         &mut self,
         violation: Box<dyn Violation>,
         resource_name: &str,
         resource_type: Option<&str>,
         cdk_path: Option<&str>,
+        source_location: Option<String>,
         line: Option<usize>,
     ) {
         self.scanned_environments
@@ -198,6 +287,7 @@ impl ErrorReporter {
             resource_name: resource_name.to_string(),
             resource_type: resource_type.map(|s| s.to_string()),
             cdk_path: cdk_path.map(|s| s.to_string()),
+            source_location,
             file_path: self.current_file_path.clone(),
             line,
             environment: self.current_environment.clone(),
@@ -423,14 +513,19 @@ impl ErrorReporter {
                     None => e.file_path.clone(),
                 };
                 let rem = e.violation.remediation();
+                let source_line = match &e.source_location {
+                    Some(src) => format!("\n  Source:   {}", src),
+                    None => String::new(),
+                };
                 let mut block = format!(
-                    "[{}] {} | {} [{}] | {}\n  Location: {}\n  Savings:  {}\n  Issue:    {}\n  Fix:      {}",
+                    "[{}] {} | {} [{}] | {}\n  Location: {}{}\n  Savings:  {}\n  Issue:    {}\n  Fix:      {}",
                     e.violation.confidence_tier().badge_label(),
                     e.violation.code(),
                     e.environment,
                     e.environment_tier.as_str(),
                     e.display_resource(),
                     span_info,
+                    source_line,
                     e.violation.savings_badge(self.usage_tier),
                     e.violation.message(),
                     rem.summary,
@@ -496,6 +591,7 @@ impl ErrorReporter {
                                     after_yaml: rem.after_yaml,
                                     show_cdk_hint: e.cdk_path.is_some() && !rem.cdk_hint.is_empty(),
                                     cdk_hint: rem.cdk_hint,
+                                    source_location: e.source_location.clone(),
                                     file: e.file_path.clone(),
                                     line: e.line,
                                 }
@@ -579,6 +675,7 @@ impl ErrorReporter {
                 resource_id: e.resource_name.clone(),
                 resource_type: e.resource_type.clone(),
                 cdk_path: e.cdk_path.clone(),
+                source_location: e.source_location.clone(),
                 file: e.file_path.clone(),
                 line: e.line,
                 message: e.violation.message(),
@@ -602,6 +699,7 @@ impl ErrorReporter {
             pricing_updated_at: PRICING_UPDATED_AT,
             summary,
             findings,
+            unused_suppressions: self.unused_suppressions.clone(),
         };
         serde_json::to_string_pretty(&report).unwrap_or_else(|_| {
             "{\"schema_version\":\"1.0\",\"pricing_region\":\"us-east-1\",\"pricing_model\":\"on-demand-730h\",\"pricing_updated_at\":\"2027-01\",\"summary\":{},\"findings\":[]}".to_string()

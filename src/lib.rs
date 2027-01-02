@@ -3,12 +3,26 @@ mod error_reporter;
 mod parsers;
 mod rules;
 
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::checker::{Checker, ScanContext};
+use crate::parsers::cdk_source::CdkSourceMap;
 use crate::parsers::cfn::{parse_cloudformation, parse_samconfig, CloudFormation};
-use crate::parsers::config::{Config, EnvTier, Preset, RuleConfig, RuleType, UsageTier};
+use crate::parsers::config::{
+    ConfidenceTier, Config, EnvTier, Preset, RuleConfig, RuleType, UsageTier,
+};
+use crate::parsers::LineMarker;
 use clap::{Parser, Subcommand, ValueEnum};
+
+/// Standardized pre-1.0 CLI exit codes:
+/// - `0`: Clean scan (or `--no-fail`), or `rules` / `explain` / `--help` / `--version`
+/// - `1`: Blocking cost optimization findings detected
+/// - `2`: CLI usage error, I/O failure, template/config parse error, or unknown rule ID
+pub const EXIT_CLEAN: u8 = 0;
+pub const EXIT_FINDINGS: u8 = 1;
+pub const EXIT_ERROR: u8 = 2;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -26,6 +40,10 @@ struct Args {
 enum Commands {
     /// Scan CloudFormation, AWS SAM, or synthesized AWS CDK (`cdk.out/`) templates
     Scan(ScanArgs),
+    /// List all offline FinOps cost rules, tiers, presets, and savings summaries
+    Rules(RulesArgs),
+    /// Explain a specific rule's pricing math, prod vs non-prod behavior, safety checks, and IaC/CDK fixes
+    Explain(ExplainArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -33,6 +51,37 @@ enum OutputFormat {
     Text,
     Json,
     Html,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CatalogFormat {
+    Text,
+    Json,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct RulesArgs {
+    /// Optional preset filter (`minimal`, `recommended`, `strict`)
+    #[arg(long, value_enum)]
+    preset: Option<Preset>,
+
+    /// Optional confidence tier filter (`drop-in`, `advisory`)
+    #[arg(long, value_enum)]
+    tier: Option<ConfidenceTier>,
+
+    /// Output format (`text`, `json`)
+    #[arg(long, value_enum, default_value_t = CatalogFormat::Text)]
+    format: CatalogFormat,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct ExplainArgs {
+    /// Rule ID to explain (e.g., `VPC-001`, `S3-002`, `SFN-001`)
+    rule_id: String,
+
+    /// Output format (`text`, `json`)
+    #[arg(long, value_enum, default_value_t = CatalogFormat::Text)]
+    format: CatalogFormat,
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -71,11 +120,50 @@ struct ScanArgs {
 }
 
 pub fn run_cli() -> ExitCode {
-    let args = Args::parse();
+    let args = match Args::try_parse() {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            let is_error = err.use_stderr();
+            let _ = err.print();
+            return if is_error {
+                ExitCode::from(EXIT_ERROR)
+            } else {
+                ExitCode::from(EXIT_CLEAN)
+            };
+        }
+    };
 
     match args.command {
         Commands::Scan(scan_args) => run_scan(scan_args),
+        Commands::Rules(rules_args) => run_rules(rules_args),
+        Commands::Explain(explain_args) => run_explain(explain_args),
     }
+}
+
+fn run_rules(args: RulesArgs) -> ExitCode {
+    let entries = rules::catalog::filtered_catalog(args.preset, args.tier);
+    match args.format {
+        CatalogFormat::Text => println!("{}", rules::catalog::render_rules_text(&entries)),
+        CatalogFormat::Json => println!("{}", rules::catalog::render_rules_json(entries)),
+    }
+    ExitCode::from(EXIT_CLEAN)
+}
+
+fn run_explain(args: ExplainArgs) -> ExitCode {
+    let rule: RuleType = match args.rule_id.parse() {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("Error: {}", err);
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+
+    let entry = rules::catalog::rule_catalog_entry(rule);
+    match args.format {
+        CatalogFormat::Text => println!("{}", rules::catalog::render_explain_text(&entry)),
+        CatalogFormat::Json => println!("{}", rules::catalog::render_explain_json(&entry)),
+    }
+    ExitCode::from(EXIT_CLEAN)
 }
 
 fn run_scan(args: ScanArgs) -> ExitCode {
@@ -84,7 +172,7 @@ fn run_scan(args: ScanArgs) -> ExitCode {
             Ok(files) => (files, None),
             Err(err) => {
                 eprintln!("Error: {}", err);
-                return ExitCode::FAILURE;
+                return ExitCode::from(EXIT_ERROR);
             }
         },
         None => {
@@ -92,14 +180,14 @@ fn run_scan(args: ScanArgs) -> ExitCode {
                 Ok(dir) => dir,
                 Err(err) => {
                     eprintln!("Error resolving working directory: {}", err);
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(EXIT_ERROR);
                 }
             };
             match parsers::auto_discover_workspace(&cwd) {
                 Ok(discovered) => discovered,
                 Err(err) => {
                     eprintln!("Error: {}", err);
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(EXIT_ERROR);
                 }
             }
         }
@@ -124,7 +212,7 @@ fn run_scan(args: ScanArgs) -> ExitCode {
             Ok(sc) => Some(sc),
             Err(err) => {
                 eprintln!("Error: {}", err);
-                return ExitCode::FAILURE;
+                return ExitCode::from(EXIT_ERROR);
             }
         },
         None => None,
@@ -150,10 +238,18 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         vec![fallback_env]
     };
 
-    let first_file = template_files[0].to_string_lossy().to_string();
+    let first_file = template_files
+        .first()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
     let is_multi_file_scan = template_files.len() > 1;
     let mut parsed_any_template = false;
-    let mut warned_templates = std::collections::HashSet::new();
+    let mut warned_templates = HashSet::new();
+    let mut cdk_source_cache: HashMap<PathBuf, CdkSourceMap> = HashMap::new();
+    let mut declared_suppressions_by_file: Vec<(String, Vec<parsers::SuppressionDirective>)> =
+        Vec::new();
+    let mut recorded_suppression_files = HashSet::new();
+
     let mut error_reporter =
         error_reporter::ErrorReporter::new(&first_file).with_usage_tier(args.usage_tier);
 
@@ -163,6 +259,7 @@ fn run_scan(args: ScanArgs) -> ExitCode {
             effective_env: String,
             env_tier: EnvTier,
             line_marker: parsers::YamlLineMarker,
+            cdk_source_map: Option<CdkSourceMap>,
             cfn: CloudFormation,
         }
 
@@ -184,7 +281,7 @@ fn run_scan(args: ScanArgs) -> ExitCode {
                         continue;
                     }
                     eprintln!("Error reading template '{}': {}", path_str, err);
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(EXIT_ERROR);
                 }
             };
 
@@ -198,10 +295,17 @@ fn run_scan(args: ScanArgs) -> ExitCode {
                         continue;
                     }
                     eprintln!("Error: {}", err);
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(EXIT_ERROR);
                 }
             };
             parsed_any_template = true;
+
+            if recorded_suppression_files.insert(path_str.clone()) {
+                declared_suppressions_by_file.push((
+                    path_str.clone(),
+                    line_marker.declared_suppressions().to_vec(),
+                ));
+            }
 
             parsed_cfn.resolve_parameters(samconfig_obj.as_ref(), env);
             parsed_cfn.apply_conditions();
@@ -213,11 +317,27 @@ fn run_scan(args: ScanArgs) -> ExitCode {
                 template_path,
             );
 
+            let cdk_source_map = if parsed_cfn.is_cdk_synthesized() {
+                let dir_key = template_path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_default();
+                Some(
+                    cdk_source_cache
+                        .entry(dir_key)
+                        .or_insert_with(|| CdkSourceMap::load_for_template(template_path))
+                        .clone(),
+                )
+            } else {
+                None
+            };
+
             prepared.push(PreparedTemplate {
                 path_str,
                 effective_env,
                 env_tier,
                 line_marker,
+                cdk_source_map,
                 cfn: parsed_cfn,
             });
         }
@@ -225,12 +345,11 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         let workspace_has_gateway_endpoint = prepared
             .iter()
             .any(|item| item.cfn.has_s3_or_dynamodb_gateway_endpoint());
-        let mut prior_non_prod_albs_by_env: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
+        let mut prior_non_prod_albs_by_env: HashMap<String, usize> = HashMap::new();
 
         for item in &prepared {
             error_reporter.set_current_environment(&item.effective_env, item.env_tier);
-            error_reporter.set_current_file(&item.path_str);
+            error_reporter.set_current_file(&item.path_str, item.cdk_source_map.clone());
 
             let prior_non_prod_albs = if item.env_tier.is_non_prod() {
                 prior_non_prod_albs_by_env
@@ -269,7 +388,22 @@ fn run_scan(args: ScanArgs) -> ExitCode {
 
     if !parsed_any_template {
         eprintln!("Error: Failed to parse any valid CloudFormation, SAM, or CDK templates.");
-        return ExitCode::FAILURE;
+        return ExitCode::from(EXIT_ERROR);
+    }
+
+    // Warn on stale / unused `# ccs-ignore` directives across all scanned environments
+    for (file_path, declared) in &declared_suppressions_by_file {
+        let unused = error_reporter.finalize_unused_suppressions(
+            file_path,
+            declared,
+            &config.cloudformation,
+        );
+        for item in unused {
+            eprintln!(
+                "Warning: Unused ccs-ignore directive '{}' at {}:{} ({})",
+                item.code, item.file, item.line, item.reason
+            );
+        }
     }
 
     match args.format {
@@ -287,8 +421,8 @@ fn run_scan(args: ScanArgs) -> ExitCode {
     }
 
     if error_reporter.has_blocking_errors(args.preset) && !args.no_fail {
-        return ExitCode::FAILURE;
+        return ExitCode::from(EXIT_FINDINGS);
     }
 
-    ExitCode::SUCCESS
+    ExitCode::from(EXIT_CLEAN)
 }

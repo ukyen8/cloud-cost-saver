@@ -104,8 +104,13 @@ pub trait Violation: Debug {
     }
 }
 
+pub use crate::rules::violations_ext::{
+    CloudFrontWafViolation, EcrViolation, EfsViolation, KinesisViolation, KmsViolation,
+    SqsViolation, StepFunctionsViolation,
+};
+
 // ============================================================================
-// Lambda Rules (LAMBDA-001 .. LAMBDA-009)
+// Lambda Rules (LAMBDA-001 .. LAMBDA-010)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,7 +123,14 @@ pub enum LambdaViolation {
     PowertoolsLoggerLogEvent,
     PowertoolsLoggerSampleRate,
     NoVPCGatewayEndpoint,
-    StaticProvisionedConcurrencyWithoutAutoScaling { executions: u64, memory_mb: u64 },
+    StaticProvisionedConcurrencyWithoutAutoScaling {
+        executions: u64,
+        memory_mb: u64,
+    },
+    EventSourceMappingTuning {
+        batch_size_one: bool,
+        missing_filter_criteria: bool,
+    },
 }
 
 impl Violation for LambdaViolation {
@@ -133,6 +145,7 @@ impl Violation for LambdaViolation {
             Self::PowertoolsLoggerSampleRate => "LAMBDA-007".to_string(),
             Self::NoVPCGatewayEndpoint => "LAMBDA-008".to_string(),
             Self::StaticProvisionedConcurrencyWithoutAutoScaling { .. } => "LAMBDA-009".to_string(),
+            Self::EventSourceMappingTuning { .. } => "LAMBDA-010".to_string(),
         }
     }
 
@@ -148,6 +161,9 @@ impl Violation for LambdaViolation {
             Self::NoVPCGatewayEndpoint => "VPC Lambda Missing S3/DynamoDB Gateway Endpoint",
             Self::StaticProvisionedConcurrencyWithoutAutoScaling { .. } => {
                 "Static Provisioned Concurrency Without Auto Scaling"
+            }
+            Self::EventSourceMappingTuning { .. } => {
+                "Lambda EventSourceMapping BatchSize & Event Filtering"
             }
         }
     }
@@ -197,14 +213,36 @@ impl Violation for LambdaViolation {
                 "Lambda configures {} static Provisioned Concurrency execution(s) ({} MB) 24/7 without Application Auto Scaling.",
                 executions, memory_mb
             ),
+            Self::EventSourceMappingTuning {
+                batch_size_one: true,
+                missing_filter_criteria: true,
+            } => {
+                "Lambda EventSourceMapping sets BatchSize: 1 (invoking Lambda once per message without batch amortization) and omits free FilterCriteria ($0.00 pre-invocation filtering)."
+                    .to_string()
+            }
+            Self::EventSourceMappingTuning {
+                batch_size_one: true,
+                missing_filter_criteria: false,
+            } => {
+                "Lambda EventSourceMapping sets BatchSize: 1, invoking Lambda separately for every record instead of batching (10-100 records/invocation) with ReportBatchItemFailures."
+                    .to_string()
+            }
+            Self::EventSourceMappingTuning {
+                batch_size_one: false,
+                ..
+            } => {
+                "Lambda EventSourceMapping omits free FilterCriteria; filtering discarded queue/stream events before invocation avoids $0.20/1M request and GB-s duration charges."
+                    .to_string()
+            }
         }
     }
 
     fn confidence_tier(&self) -> ConfidenceTier {
         match self {
-            Self::ARMArchitecture | Self::MissingTag | Self::NoVPCGatewayEndpoint => {
-                ConfidenceTier::Advisory
-            }
+            Self::ARMArchitecture
+            | Self::MissingTag
+            | Self::NoVPCGatewayEndpoint
+            | Self::EventSourceMappingTuning { .. } => ConfidenceTier::Advisory,
             Self::MissingLogGroup
             | Self::MaximumRetryAttempts
             | Self::PowertoolsLogLevel
@@ -241,6 +279,14 @@ impl Violation for LambdaViolation {
             Self::PowertoolsLoggerSampleRate => Some(80.0),
             Self::NoVPCGatewayEndpoint => Some(100.0),
             Self::StaticProvisionedConcurrencyWithoutAutoScaling { .. } => Some(50.0),
+            Self::EventSourceMappingTuning {
+                batch_size_one: true,
+                ..
+            } => Some(60.0),
+            Self::EventSourceMappingTuning {
+                batch_size_one: false,
+                ..
+            } => Some(40.0),
         }
     }
 
@@ -265,6 +311,9 @@ impl Violation for LambdaViolation {
             Self::StaticProvisionedConcurrencyWithoutAutoScaling { .. } => {
                 Some("50% off-peak $0.015/GB-hr provisioned capacity".to_string())
             }
+            Self::EventSourceMappingTuning { .. } => {
+                Some("batched invocations + $0.00 pre-invocation FilterCriteria".to_string())
+            }
         }
     }
 
@@ -279,6 +328,9 @@ impl Violation for LambdaViolation {
             Self::PowertoolsLoggerSampleRate => Some(UsageTierEstimates::new(0.50, 4.00, 20.00)),
             Self::NoVPCGatewayEndpoint => Some(UsageTierEstimates::new(1.00, 9.00, 45.00)),
             Self::StaticProvisionedConcurrencyWithoutAutoScaling { .. } => None,
+            Self::EventSourceMappingTuning { .. } => {
+                Some(UsageTierEstimates::new(0.75, 6.00, 35.00))
+            }
         }
     }
 
@@ -326,6 +378,10 @@ impl Violation for LambdaViolation {
                     full_cost, executions, memory_mb
                 )
             }
+            Self::EventSourceMappingTuning { .. } => {
+                "Batching 10-100 SQS/Kinesis/DynamoDB records per invocation cuts per-request ($0.20/1M) and handler startup overhead by up to 10x, and AWS Lambda Event Filtering ($0.00) drops unneeded events before invocation."
+                    .to_string()
+            }
         }
     }
 
@@ -341,6 +397,10 @@ impl Violation for LambdaViolation {
             Self::NoVPCGatewayEndpoint => vec![
                 "If this Lambda imports a shared VPC from another stack, verify whether S3/DynamoDB Gateway Endpoints already exist in that networking stack.".to_string(),
                 "Ensure private subnet Route Tables are associated with the Gateway Endpoint.".to_string(),
+            ],
+            Self::EventSourceMappingTuning { .. } => vec![
+                "When raising BatchSize > 1, enable FunctionResponseTypes: [ReportBatchItemFailures] and return { batchItemFailures: [{ itemIdentifier }] } from the handler so one failed message does not reprocess the whole batch.".to_string(),
+                "Inspect the handler for early-return event checks (e.g., DynamoDB eventName === 'INSERT' or SQS payload type filters) that can move into FilterCriteria.".to_string(),
             ],
             _ => Vec::new(),
         }
@@ -410,6 +470,12 @@ impl Violation for LambdaViolation {
                     "const target = alias.addAutoScaling({{ minCapacity: 1, maxCapacity: {} }}); target.scaleOnUtilization({{ utilizationTarget: 0.7 }});",
                     executions
                 ),
+            },
+            Self::EventSourceMappingTuning { .. } => Remediation {
+                summary: "Increase BatchSize (e.g., 10 for SQS, 100 for Streams) with ReportBatchItemFailures and add FilterCriteria where applicable.".to_string(),
+                before_yaml: "Properties:\n  BatchSize: 1".to_string(),
+                after_yaml: "Properties:\n  BatchSize: 10\n  FunctionResponseTypes:\n    - ReportBatchItemFailures\n  FilterCriteria:\n    Filters:\n      - Pattern: '{\"body\":{\"eventType\":[\"ORDER_CREATED\"]}}'".to_string(),
+                cdk_hint: "new lambdaEventSources.SqsEventSource(queue, { batchSize: 10, reportBatchItemFailures: true, filters: [lambda.FilterCriteria.filter({ body: { eventType: lambda.FilterRule.isEqual('ORDER_CREATED') } })] })".to_string(),
             },
         }
     }
@@ -590,6 +656,10 @@ pub enum VpcViolation {
     },
     UnattachedEip,
     PubliclyAccessibleRds,
+    NonProdFlowLog {
+        ships_to_cwl: bool,
+    },
+    FlowLogToCloudWatchLogs,
 }
 
 impl Violation for VpcViolation {
@@ -600,6 +670,7 @@ impl Violation for VpcViolation {
             }
             Self::NonProdInterfaceEndpoint { .. } => "VPC-002".to_string(),
             Self::UnattachedEip | Self::PubliclyAccessibleRds => "VPC-003".to_string(),
+            Self::NonProdFlowLog { .. } | Self::FlowLogToCloudWatchLogs => "VPC-004".to_string(),
         }
     }
 
@@ -610,6 +681,8 @@ impl Violation for VpcViolation {
             Self::NonProdInterfaceEndpoint { .. } => "Non-Prod Interface VPC Endpoint Sprawl",
             Self::UnattachedEip => "Unattached Elastic IP (Public IPv4 Charge)",
             Self::PubliclyAccessibleRds => "RDS Public IPv4 Address Enabled",
+            Self::NonProdFlowLog { .. } => "Non-Prod VPC Flow Logs Enabled",
+            Self::FlowLogToCloudWatchLogs => "VPC Flow Logs Shipping to CloudWatch Logs -> S3",
         }
     }
 
@@ -643,14 +716,30 @@ impl Violation for VpcViolation {
                 "RDS instance sets PubliclyAccessible: true, allocating a public IPv4 address billed at $3.65/mo ($0.005/hr) and exposing the database endpoint outside private subnets."
                     .to_string()
             }
+            Self::NonProdFlowLog { ships_to_cwl: true } => {
+                "AWS::EC2::FlowLog is enabled in non-prod and ships to CloudWatch Logs ($0.50/GB vended ingestion + $0.03/GB-mo storage). Disable flow logs in non-prod or route to S3 ($0.05/GB)."
+                    .to_string()
+            }
+            Self::NonProdFlowLog {
+                ships_to_cwl: false,
+            } => {
+                "AWS::EC2::FlowLog is enabled continuously in non-prod ($0.05/GB vended delivery + storage). Gate flow logs behind Condition: IsProd unless testing network telemetry."
+                    .to_string()
+            }
+            Self::FlowLogToCloudWatchLogs => {
+                "AWS::EC2::FlowLog ships vended logs to CloudWatch Logs ($0.50/GB) instead of Amazon S3 ($0.05/GB + Parquet compression, ~89% cheaper)."
+                    .to_string()
+            }
         }
     }
 
     fn confidence_tier(&self) -> ConfidenceTier {
         match self {
-            Self::NonProdNatGateway { .. } | Self::UnattachedEip | Self::PubliclyAccessibleRds => {
-                ConfidenceTier::DropIn
-            }
+            Self::NonProdNatGateway { .. }
+            | Self::UnattachedEip
+            | Self::PubliclyAccessibleRds
+            | Self::NonProdFlowLog { .. }
+            | Self::FlowLogToCloudWatchLogs => ConfidenceTier::DropIn,
             Self::ProdMultiAzNatGateway { .. } | Self::NonProdInterfaceEndpoint { .. } => {
                 ConfidenceTier::Advisory
             }
@@ -667,12 +756,16 @@ impl Violation for VpcViolation {
             }
             // $0.005/hr * 730 hrs = $3.65/mo per Public IPv4 address
             Self::UnattachedEip | Self::PubliclyAccessibleRds => Some(3.65),
+            Self::NonProdFlowLog { .. } | Self::FlowLogToCloudWatchLogs => None,
         }
     }
 
     fn rate_reduction_percent(&self) -> Option<f64> {
         match self {
-            Self::UnattachedEip | Self::PubliclyAccessibleRds => Some(100.0),
+            Self::UnattachedEip | Self::PubliclyAccessibleRds | Self::NonProdFlowLog { .. } => {
+                Some(100.0)
+            }
+            Self::FlowLogToCloudWatchLogs => Some(89.0),
             _ => None,
         }
     }
@@ -691,6 +784,28 @@ impl Violation for VpcViolation {
             Self::UnattachedEip | Self::PubliclyAccessibleRds => {
                 Some("$0.005/hr Public IPv4 eliminated".to_string())
             }
+            Self::NonProdFlowLog { ships_to_cwl: true } => {
+                Some("$0.50/GB non-prod flow-log ingestion eliminated".to_string())
+            }
+            Self::NonProdFlowLog {
+                ships_to_cwl: false,
+            } => Some("$0.05/GB non-prod flow-log delivery eliminated".to_string()),
+            Self::FlowLogToCloudWatchLogs => {
+                Some("$0.50/GB CloudWatch Logs -> $0.05/GB S3 vended delivery".to_string())
+            }
+        }
+    }
+
+    fn usage_tier_estimates(&self) -> Option<UsageTierEstimates> {
+        match self {
+            Self::NonProdFlowLog { ships_to_cwl: true } => {
+                Some(UsageTierEstimates::new(2.50, 15.00, 75.00))
+            }
+            Self::NonProdFlowLog {
+                ships_to_cwl: false,
+            } => Some(UsageTierEstimates::new(0.50, 2.50, 12.50)),
+            Self::FlowLogToCloudWatchLogs => Some(UsageTierEstimates::new(4.50, 45.00, 225.00)),
+            _ => None,
         }
     }
 
@@ -707,6 +822,10 @@ impl Violation for VpcViolation {
             ),
             Self::UnattachedEip | Self::PubliclyAccessibleRds => {
                 "AWS Public IPv4 Address pricing charges $0.005/hr ($3.65/mo for 730 hrs) for every allocated public IPv4 address, including both in-use public endpoints and unattached Elastic IPs."
+                    .to_string()
+            }
+            Self::NonProdFlowLog { .. } | Self::FlowLogToCloudWatchLogs => {
+                "AWS Vended Logs pricing charges $0.50/GB (first 10 TB) + $0.03/GB-mo when delivering VPC Flow Logs to CloudWatch Logs vs $0.05/GB + $0.023/GB-mo to S3 (~89% cheaper before Parquet 80% size compression)."
                     .to_string()
             }
         }
@@ -728,6 +847,12 @@ impl Violation for VpcViolation {
             ],
             Self::PubliclyAccessibleRds => vec![
                 "Confirm no external developer clients or third-party BI tools connect directly to the RDS public endpoint outside the VPC (use SSM Session Manager port-forwarding instead).".to_string(),
+            ],
+            Self::NonProdFlowLog { .. } => vec![
+                "Confirm non-prod VPCs do not feed mandatory SIEM/network compliance pipelines.".to_string(),
+            ],
+            Self::FlowLogToCloudWatchLogs => vec![
+                "Confirm no real-time CloudWatch MetricFilters or SubscriptionFilters depend on the VPC Flow Log group (query S3 Parquet flow logs on-demand with Amazon Athena instead).".to_string(),
             ],
         }
     }
@@ -764,6 +889,18 @@ impl Violation for VpcViolation {
                 after_yaml: "Properties:\n  PubliclyAccessible: false".to_string(),
                 cdk_hint: "new rds.DatabaseInstance(this, 'Db', { ..., publiclyAccessible: false, vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED } })".to_string(),
             },
+            Self::NonProdFlowLog { .. } => Remediation {
+                summary: "Gate AWS::EC2::FlowLog behind Condition: IsProd (or ship to S3 Parquet when needed).".to_string(),
+                before_yaml: "VpcFlowLog:\n  Type: AWS::EC2::FlowLog\n  Properties:\n    ResourceId: !Ref Vpc\n    ResourceType: VPC\n    TrafficType: ALL".to_string(),
+                after_yaml: "VpcFlowLog:\n  Type: AWS::EC2::FlowLog\n  Condition: IsProd\n  Properties:\n    ResourceId: !Ref Vpc\n    ResourceType: VPC\n    TrafficType: ALL\n    LogDestinationType: s3\n    LogDestination: !GetAtt FlowLogsBucket.Arn".to_string(),
+                cdk_hint: "if (props.isProd) { vpc.addFlowLog('FlowLog', { destination: ec2.FlowLogDestination.toS3(bucket) }); }".to_string(),
+            },
+            Self::FlowLogToCloudWatchLogs => Remediation {
+                summary: "Set LogDestinationType: s3 (with Parquet DestinationOptions) instead of cloud-watch-logs.".to_string(),
+                before_yaml: "Properties:\n  LogDestinationType: cloud-watch-logs\n  LogGroupName: /vpc/flow-logs".to_string(),
+                after_yaml: "Properties:\n  LogDestinationType: s3\n  LogDestination: !GetAtt FlowLogsBucket.Arn\n  DestinationOptions:\n    FileFormat: parquet\n    HiveCompatiblePartitions: true".to_string(),
+                cdk_hint: "vpc.addFlowLog('FlowLog', { destination: ec2.FlowLogDestination.toS3(bucket, 'flow-logs/', { fileFormat: ec2.FlowLogFileFormat.PARQUET }) })".to_string(),
+            },
         }
     }
 }
@@ -781,6 +918,22 @@ pub enum RdsViolation {
         instance_class: Option<String>,
         fixed_savings: Option<f64>,
     },
+    Gp2Storage {
+        allocated_gb: Option<u64>,
+        fixed_savings: Option<f64>,
+    },
+    NonProdPerformanceInsightsRetention {
+        retention_days: u64,
+    },
+    NonProdExcessiveBackupRetention {
+        retention_days: u64,
+    },
+    GravitonInstanceUpgrade {
+        current_class: String,
+        target_class: String,
+        rate_cut_pct: f64,
+        fixed_savings: Option<f64>,
+    },
 }
 
 impl Violation for RdsViolation {
@@ -788,6 +941,10 @@ impl Violation for RdsViolation {
         match self {
             Self::NonProdAuroraMinCapacity { .. } => "RDS-001".to_string(),
             Self::NonProdMultiAz { .. } => "RDS-002".to_string(),
+            Self::Gp2Storage { .. }
+            | Self::NonProdPerformanceInsightsRetention { .. }
+            | Self::NonProdExcessiveBackupRetention { .. } => "RDS-003".to_string(),
+            Self::GravitonInstanceUpgrade { .. } => "RDS-004".to_string(),
         }
     }
 
@@ -795,6 +952,14 @@ impl Violation for RdsViolation {
         match self {
             Self::NonProdAuroraMinCapacity { .. } => "Non-Prod Aurora Serverless v2 Scale-to-Zero",
             Self::NonProdMultiAz { .. } => "Non-Prod RDS Multi-AZ Standby Enabled",
+            Self::Gp2Storage { .. } => "Legacy RDS gp2 -> gp3 Storage",
+            Self::NonProdPerformanceInsightsRetention { .. } => {
+                "Non-Prod RDS Paid Performance Insights Retention (> 7 Days)"
+            }
+            Self::NonProdExcessiveBackupRetention { .. } => {
+                "Non-Prod RDS Excessive Automated Backup Retention"
+            }
+            Self::GravitonInstanceUpgrade { .. } => "RDS x86 -> Graviton Instance Family Upgrade",
         }
     }
 
@@ -815,25 +980,80 @@ impl Violation for RdsViolation {
                 ),
                 _ => "Non-prod RDS instance enables MultiAZ: true, doubling DB instance and provisioned storage cost (50% off with MultiAZ: false).".to_string(),
             },
+            Self::Gp2Storage {
+                allocated_gb: Some(gb),
+                fixed_savings: Some(usd),
+            } => format!(
+                "RDS instance ({} GB) uses legacy StorageType: gp2 ($0.115/GB-mo). Upgrading to gp3 ($0.08/GB-mo) cuts storage cost by ~30.4% (~${:.2}/mo saved) with 3,000 baseline IOPS.",
+                gb, usd
+            ),
+            Self::Gp2Storage { .. } => {
+                "RDS instance uses legacy StorageType: gp2 ($0.115/GB-mo). Upgrading to gp3 ($0.08/GB-mo) cuts RDS storage cost by ~30.4% with 3,000 free baseline IOPS."
+                    .to_string()
+            }
+            Self::NonProdPerformanceInsightsRetention { retention_days } => format!(
+                "Non-prod RDS sets PerformanceInsightsRetentionPeriod to {} days (paid per-vCPU tier). Setting 7 days uses AWS's free 7-day Performance Insights tier ($0.00/mo).",
+                retention_days
+            ),
+            Self::NonProdExcessiveBackupRetention { retention_days } => format!(
+                "Non-prod RDS sets BackupRetentionPeriod to {} days, accruing extra $0.095/GB-mo backup snapshot churn. Reduce non-prod backup retention to 1-7 days.",
+                retention_days
+            ),
+            Self::GravitonInstanceUpgrade {
+                current_class,
+                target_class,
+                rate_cut_pct,
+                fixed_savings: Some(usd),
+            } => format!(
+                "RDS uses x86 instance class '{}'. Migrating to AWS Graviton '{}' cuts hourly DB compute cost by ~{:.1}% (~${:.2}/mo saved).",
+                current_class, target_class, rate_cut_pct, usd
+            ),
+            Self::GravitonInstanceUpgrade {
+                current_class,
+                target_class,
+                rate_cut_pct,
+                fixed_savings: None,
+            } => format!(
+                "RDS uses x86 instance class '{}'. Migrating to AWS Graviton '{}' cuts hourly DB compute cost by ~{:.1}% with higher price-performance.",
+                current_class, target_class, rate_cut_pct
+            ),
         }
     }
 
     fn confidence_tier(&self) -> ConfidenceTier {
-        ConfidenceTier::DropIn
+        match self {
+            Self::NonProdAuroraMinCapacity { .. }
+            | Self::NonProdMultiAz { .. }
+            | Self::Gp2Storage { .. }
+            | Self::NonProdPerformanceInsightsRetention { .. }
+            | Self::NonProdExcessiveBackupRetention { .. } => ConfidenceTier::DropIn,
+            Self::GravitonInstanceUpgrade { .. } => ConfidenceTier::Advisory,
+        }
     }
 
     fn fixed_monthly_savings_usd(&self) -> Option<f64> {
         match self {
             // $0.12 / ACU-hr * 730 hrs = $87.60/mo per 1.0 ACU ($43.80/mo per 0.5 ACU)
             Self::NonProdAuroraMinCapacity { min_acu } => Some(round_cents(*min_acu * 87.60)),
-            Self::NonProdMultiAz { fixed_savings, .. } => *fixed_savings,
+            Self::NonProdMultiAz { fixed_savings, .. }
+            | Self::Gp2Storage { fixed_savings, .. }
+            | Self::GravitonInstanceUpgrade { fixed_savings, .. } => *fixed_savings,
+            Self::NonProdPerformanceInsightsRetention { .. }
+            | Self::NonProdExcessiveBackupRetention { .. } => None,
         }
     }
 
     fn rate_reduction_percent(&self) -> Option<f64> {
         match self {
-            Self::NonProdAuroraMinCapacity { .. } => Some(100.0),
+            Self::NonProdAuroraMinCapacity { .. }
+            | Self::NonProdPerformanceInsightsRetention { .. } => Some(100.0),
             Self::NonProdMultiAz { .. } => Some(50.0),
+            Self::Gp2Storage { .. } => Some(30.4),
+            Self::NonProdExcessiveBackupRetention { retention_days } => {
+                let cur = (*retention_days).max(8) as f64;
+                Some(round_cents(((cur - 7.0) / cur) * 100.0))
+            }
+            Self::GravitonInstanceUpgrade { rate_cut_pct, .. } => Some(*rate_cut_pct),
         }
     }
 
@@ -845,6 +1065,20 @@ impl Violation for RdsViolation {
             Self::NonProdMultiAz { .. } => {
                 Some("2x Multi-AZ -> 1x Single-AZ instance & storage".to_string())
             }
+            Self::Gp2Storage { .. } => Some("$0.115 -> $0.08/GB-mo RDS storage".to_string()),
+            Self::NonProdPerformanceInsightsRetention { retention_days } => Some(format!(
+                "{}d paid PI -> 7d free Performance Insights",
+                retention_days
+            )),
+            Self::NonProdExcessiveBackupRetention { retention_days } => Some(format!(
+                "{}d -> 7d non-prod backup retention ($0.095/GB-mo)",
+                retention_days
+            )),
+            Self::GravitonInstanceUpgrade {
+                current_class,
+                target_class,
+                ..
+            } => Some(format!("{} -> {}", current_class, target_class)),
         }
     }
 
@@ -855,10 +1089,21 @@ impl Violation for RdsViolation {
                 fixed_savings: None,
                 ..
             } => Some(UsageTierEstimates::new(15.00, 50.00, 175.00)),
-            Self::NonProdMultiAz {
-                fixed_savings: Some(_),
+            Self::Gp2Storage {
+                fixed_savings: None,
                 ..
-            } => None,
+            } => Some(UsageTierEstimates::new(0.70, 3.50, 17.50)),
+            Self::NonProdPerformanceInsightsRetention { .. } => {
+                Some(UsageTierEstimates::new(3.00, 12.00, 48.00))
+            }
+            Self::NonProdExcessiveBackupRetention { .. } => {
+                Some(UsageTierEstimates::new(1.00, 9.50, 47.50))
+            }
+            Self::GravitonInstanceUpgrade {
+                fixed_savings: None,
+                ..
+            } => Some(UsageTierEstimates::new(5.00, 20.00, 80.00)),
+            _ => None,
         }
     }
 
@@ -873,6 +1118,27 @@ impl Violation for RdsViolation {
                 "RDS Multi-AZ provisions a synchronous standby replica in a second AZ, doubling (2x) both hourly DB instance and gp2/gp3/io1 storage charges."
                     .to_string()
             }
+            Self::Gp2Storage { .. } => {
+                "RDS General Purpose gp3 storage costs $0.08/GB-month Single-AZ ($0.16/GB-mo Multi-AZ) vs $0.115/GB-month ($0.23/GB-mo Multi-AZ) on legacy gp2 (~30.4% savings) with 3,000 free baseline IOPS."
+                    .to_string()
+            }
+            Self::NonProdPerformanceInsightsRetention { .. } => {
+                "AWS RDS Performance Insights includes 7 days of retention at $0.00/mo; retention windows > 7 days (31-731 days) incur monthly per-vCPU charges."
+                    .to_string()
+            }
+            Self::NonProdExcessiveBackupRetention { .. } => {
+                "RDS automated backup storage exceeding 100% of provisioned database size bills at $0.095/GB-month; long 14-35 day windows in write-heavy dev/staging DBs accumulate snapshot delta charges."
+                    .to_string()
+            }
+            Self::GravitonInstanceUpgrade {
+                current_class,
+                target_class,
+                rate_cut_pct,
+                ..
+            } => format!(
+                "Managed RDS Graviton instances ('{}') cost ~{:.1}% less per hour in us-east-1 than x86 '{}' instances with no SQL/driver changes required.",
+                target_class, rate_cut_pct, current_class
+            ),
         }
     }
 
@@ -884,6 +1150,18 @@ impl Violation for RdsViolation {
             ],
             Self::NonProdMultiAz { .. } => vec![
                 "Single-AZ RDS instances have brief (~1-3 min) downtime during maintenance windows or AZ hardware replacement, acceptable for non-prod.".to_string(),
+            ],
+            Self::Gp2Storage { .. } => vec![
+                "For RDS gp2 volumes > 1,000 GB (which earned > 3,000 baseline IOPS at 3 IOPS/GB) or < 400 GB on MariaDB/MySQL where gp3 starts at 3,000 IOPS above threshold, verify custom Iops requirements.".to_string(),
+            ],
+            Self::NonProdPerformanceInsightsRetention { .. } => vec![
+                "Keep longer retention in prod via !If [IsProd, 31, 7] or props.isProd.".to_string(),
+            ],
+            Self::NonProdExcessiveBackupRetention { .. } => vec![
+                "Gate longer 14-35 day compliance backup retention to prod via !If [IsProd, 30, 7] or props.isProd.".to_string(),
+            ],
+            Self::GravitonInstanceUpgrade { .. } => vec![
+                "Verify configured RDS engine version supports Graviton3 (db.m7g/r7g require PostgreSQL >= 13.10/14.7/15.2/16.1, MySQL >= 8.0.32, MariaDB >= 10.6.12, or Aurora PostgreSQL >= 14.9/15.4 / Aurora MySQL >= 3.04; db.t4g supports PostgreSQL >= 12.5, MySQL >= 8.0.23).".to_string(),
             ],
         }
     }
@@ -905,8 +1183,65 @@ impl Violation for RdsViolation {
                 after_yaml: "Properties:\n  MultiAZ: !If [IsProd, true, false]".to_string(),
                 cdk_hint: "new rds.DatabaseInstance(this, 'Db', { ..., multiAz: isProd })".to_string(),
             },
+            Self::Gp2Storage { .. } => Remediation {
+                summary: "Change RDS StorageType from gp2 to gp3.".to_string(),
+                before_yaml: "Properties:\n  StorageType: gp2\n  AllocatedStorage: 100".to_string(),
+                after_yaml: "Properties:\n  StorageType: gp3\n  AllocatedStorage: 100".to_string(),
+                cdk_hint: "new rds.DatabaseInstance(this, 'Db', { ..., storageType: rds.StorageType.GP3 })".to_string(),
+            },
+            Self::NonProdPerformanceInsightsRetention { retention_days } => Remediation {
+                summary: "Set PerformanceInsightsRetentionPeriod to 7 (free tier) in non-prod.".to_string(),
+                before_yaml: format!(
+                    "Properties:\n  EnablePerformanceInsights: true\n  PerformanceInsightsRetentionPeriod: {}",
+                    retention_days
+                ),
+                after_yaml: format!(
+                    "Properties:\n  EnablePerformanceInsights: true\n  PerformanceInsightsRetentionPeriod: !If [IsProd, {}, 7]",
+                    retention_days
+                ),
+                cdk_hint: "performanceInsightRetention: isProd ? rds.PerformanceInsightRetention.MONTHS_1 : rds.PerformanceInsightRetention.DEFAULT".to_string(),
+            },
+            Self::NonProdExcessiveBackupRetention { retention_days } => Remediation {
+                summary: "Reduce BackupRetentionPeriod to 7 days (or 1 day) in non-prod.".to_string(),
+                before_yaml: format!("Properties:\n  BackupRetentionPeriod: {}", retention_days),
+                after_yaml: format!(
+                    "Properties:\n  BackupRetentionPeriod: !If [IsProd, {}, 7]",
+                    retention_days
+                ),
+                cdk_hint: "backupRetention: cdk.Duration.days(isProd ? 30 : 7)".to_string(),
+            },
+            Self::GravitonInstanceUpgrade {
+                current_class,
+                target_class,
+                ..
+            } => Remediation {
+                summary: format!(
+                    "Migrate DBInstanceClass from '{}' to AWS Graviton '{}'.",
+                    current_class, target_class
+                ),
+                before_yaml: format!("Properties:\n  DBInstanceClass: {}", current_class),
+                after_yaml: format!("Properties:\n  DBInstanceClass: {}", target_class),
+                cdk_hint: format!(
+                    "instanceType: ec2.InstanceType.of(ec2.InstanceClass.{}, ec2.InstanceSize.{})",
+                    target_class
+                        .strip_prefix("db.")
+                        .and_then(|s| s.split('.').next())
+                        .unwrap_or("M7G")
+                        .to_ascii_uppercase(),
+                    cdk_instance_size_token(target_class.rsplit('.').next().unwrap_or("large"))
+                ),
+            },
         }
     }
+}
+
+fn cdk_instance_size_token(size: &str) -> String {
+    if let Some(num) = size.strip_suffix("xlarge") {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return format!("XLARGE{}", num);
+        }
+    }
+    size.to_ascii_uppercase()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1242,37 +1577,50 @@ pub enum S3Violation {
         missing_noncurrent_expiry: bool,
         missing_abort_mpu: bool,
     },
+    KmsWithoutBucketKey {
+        algorithm: String,
+    },
 }
 
 impl Violation for S3Violation {
     fn code(&self) -> String {
-        "S3-001".to_string()
+        match self {
+            Self::MissingLifecycleHygiene { .. } => "S3-001".to_string(),
+            Self::KmsWithoutBucketKey { .. } => "S3-002".to_string(),
+        }
     }
 
     fn title(&self) -> &'static str {
-        "S3 Lifecycle & Multipart/Version Expiry"
+        match self {
+            Self::MissingLifecycleHygiene { .. } => "S3 Lifecycle & Multipart/Version Expiry",
+            Self::KmsWithoutBucketKey { .. } => "S3 KMS Encryption Missing S3 Bucket Key",
+        }
     }
 
     fn message(&self) -> String {
-        let Self::MissingLifecycleHygiene {
-            missing_noncurrent_expiry,
-            missing_abort_mpu,
-        } = self;
-
-        match (*missing_noncurrent_expiry, *missing_abort_mpu) {
-            (true, true) => {
-                "Versioned S3 bucket has no enabled Lifecycle rule for NoncurrentVersionExpiration or AbortIncompleteMultipartUpload, retaining overwritten object versions and orphaned multipart chunks forever ($0.023/GB-mo)."
-                    .to_string()
-            }
-            (true, false) => {
-                "Versioned S3 bucket has no enabled Lifecycle rule with NoncurrentVersionExpiration, retaining every overwritten/deleted object version forever ($0.023/GB-mo)."
-                    .to_string()
-            }
-            (false, true) => {
-                "S3 bucket has no enabled Lifecycle rule with AbortIncompleteMultipartUpload, billing $0.023/GB-month indefinitely for orphaned incomplete multipart upload parts."
-                    .to_string()
-            }
-            (false, false) => "S3 bucket is missing lifecycle cost-hygiene rules.".to_string(),
+        match self {
+            Self::MissingLifecycleHygiene {
+                missing_noncurrent_expiry,
+                missing_abort_mpu,
+            } => match (*missing_noncurrent_expiry, *missing_abort_mpu) {
+                (true, true) => {
+                    "Versioned S3 bucket has no enabled Lifecycle rule for NoncurrentVersionExpiration or AbortIncompleteMultipartUpload, retaining overwritten object versions and orphaned multipart chunks forever ($0.023/GB-mo)."
+                        .to_string()
+                }
+                (true, false) => {
+                    "Versioned S3 bucket has no enabled Lifecycle rule with NoncurrentVersionExpiration, retaining every overwritten/deleted object version forever ($0.023/GB-mo)."
+                        .to_string()
+                }
+                (false, true) => {
+                    "S3 bucket has no enabled Lifecycle rule with AbortIncompleteMultipartUpload, billing $0.023/GB-month indefinitely for orphaned incomplete multipart upload parts."
+                        .to_string()
+                }
+                (false, false) => "S3 bucket is missing lifecycle cost-hygiene rules.".to_string(),
+            },
+            Self::KmsWithoutBucketKey { algorithm } => format!(
+                "S3 bucket uses '{}' server-side encryption without BucketKeyEnabled: true, issuing a paid AWS KMS call ($0.03/10k) on every object PUT/GET. Enabling S3 Bucket Keys cuts KMS API costs by up to 99%.",
+                algorithm
+            ),
         }
     }
 
@@ -1281,42 +1629,85 @@ impl Violation for S3Violation {
     }
 
     fn rate_reduction_percent(&self) -> Option<f64> {
-        let Self::MissingLifecycleHygiene {
-            missing_noncurrent_expiry,
-            ..
-        } = self;
-        if *missing_noncurrent_expiry {
-            Some(50.0)
-        } else {
-            Some(30.0)
+        match self {
+            Self::MissingLifecycleHygiene {
+                missing_noncurrent_expiry,
+                ..
+            } => {
+                if *missing_noncurrent_expiry {
+                    Some(50.0)
+                } else {
+                    Some(30.0)
+                }
+            }
+            Self::KmsWithoutBucketKey { .. } => Some(99.0),
         }
     }
 
     fn unit_rate_delta(&self) -> Option<String> {
-        Some("30-80% off accumulated $0.023/GB-mo S3 Standard bloat".to_string())
+        match self {
+            Self::MissingLifecycleHygiene { .. } => {
+                Some("30-80% off accumulated $0.023/GB-mo S3 Standard bloat".to_string())
+            }
+            Self::KmsWithoutBucketKey { .. } => {
+                Some("up to 99% off $0.03/10k S3-to-KMS request charges".to_string())
+            }
+        }
     }
 
     fn usage_tier_estimates(&self) -> Option<UsageTierEstimates> {
-        Some(UsageTierEstimates::new(1.15, 11.50, 57.50))
+        match self {
+            Self::MissingLifecycleHygiene { .. } => {
+                Some(UsageTierEstimates::new(1.15, 11.50, 57.50))
+            }
+            Self::KmsWithoutBucketKey { .. } => Some(UsageTierEstimates::new(0.30, 3.00, 30.00)),
+        }
     }
 
     fn pricing_explanation(&self) -> String {
-        "S3 Standard charges $0.023/GB-month for every noncurrent version and every uncommitted multipart upload part (invisible in standard ListObjects calls)."
-            .to_string()
+        match self {
+            Self::MissingLifecycleHygiene { .. } => {
+                "S3 Standard charges $0.023/GB-month for every noncurrent version and every uncommitted multipart upload part (invisible in standard ListObjects calls)."
+                    .to_string()
+            }
+            Self::KmsWithoutBucketKey { .. } => {
+                "Without S3 Bucket Keys, every KMS-encrypted S3 PUT and GET invokes AWS KMS at $0.03 per 10,000 requests ($3.00 per 1M objects). S3 Bucket Keys generate a short-lived bucket-level data key inside S3, cutting KMS request volume by up to 99% at $0 extra charge."
+                    .to_string()
+            }
+        }
     }
 
     fn safety_checks(&self) -> Vec<String> {
-        vec![
-            "Choose a NoncurrentVersionExpiration window (e.g., 30-90 days) aligned with your accidental-overwrite recovery SLA.".to_string(),
-        ]
+        match self {
+            Self::MissingLifecycleHygiene { .. } => vec![
+                "Choose a NoncurrentVersionExpiration window (e.g., 30-90 days) aligned with your accidental-overwrite recovery SLA.".to_string(),
+            ],
+            Self::KmsWithoutBucketKey { .. } => vec![
+                "Verify IAM policies and KMS KeyPolicies matching kms:EncryptionContext:aws:s3:arn accept the bucket ARN (arn:aws:s3:::bucket) rather than object-level ARNs (arn:aws:s3:::bucket/prefix/*).".to_string(),
+            ],
+        }
     }
 
     fn remediation(&self) -> Remediation {
-        Remediation {
-            summary: "Add an enabled S3 LifecycleConfiguration rule expiring noncurrent versions and aborting incomplete multipart uploads after 7 days.".to_string(),
-            before_yaml: "MyBucket:\n  Type: AWS::S3::Bucket\n  Properties:\n    VersioningConfiguration:\n      Status: Enabled".to_string(),
-            after_yaml: "MyBucket:\n  Type: AWS::S3::Bucket\n  Properties:\n    VersioningConfiguration:\n      Status: Enabled\n    LifecycleConfiguration:\n      Rules:\n        - Id: CostHygiene\n          Status: Enabled\n          AbortIncompleteMultipartUpload:\n            DaysAfterInitiation: 7\n          NoncurrentVersionExpiration:\n            NoncurrentDays: 30".to_string(),
-            cdk_hint: "new s3.Bucket(this, 'Bucket', { lifecycleRules: [{ abortIncompleteMultipartUploadAfter: cdk.Duration.days(7), noncurrentVersionExpiration: cdk.Duration.days(30) }] })".to_string(),
+        match self {
+            Self::MissingLifecycleHygiene { .. } => Remediation {
+                summary: "Add an enabled S3 LifecycleConfiguration rule expiring noncurrent versions and aborting incomplete multipart uploads after 7 days.".to_string(),
+                before_yaml: "MyBucket:\n  Type: AWS::S3::Bucket\n  Properties:\n    VersioningConfiguration:\n      Status: Enabled".to_string(),
+                after_yaml: "MyBucket:\n  Type: AWS::S3::Bucket\n  Properties:\n    VersioningConfiguration:\n      Status: Enabled\n    LifecycleConfiguration:\n      Rules:\n        - Id: CostHygiene\n          Status: Enabled\n          AbortIncompleteMultipartUpload:\n            DaysAfterInitiation: 7\n          NoncurrentVersionExpiration:\n            NoncurrentDays: 30".to_string(),
+                cdk_hint: "new s3.Bucket(this, 'Bucket', { lifecycleRules: [{ abortIncompleteMultipartUploadAfter: cdk.Duration.days(7), noncurrentVersionExpiration: cdk.Duration.days(30) }] })".to_string(),
+            },
+            Self::KmsWithoutBucketKey { algorithm } => Remediation {
+                summary: "Set BucketKeyEnabled: true on the KMS ServerSideEncryptionRule.".to_string(),
+                before_yaml: format!(
+                    "BucketEncryption:\n  ServerSideEncryptionConfiguration:\n    - ServerSideEncryptionByDefault:\n        SSEAlgorithm: {}",
+                    algorithm
+                ),
+                after_yaml: format!(
+                    "BucketEncryption:\n  ServerSideEncryptionConfiguration:\n    - BucketKeyEnabled: true\n      ServerSideEncryptionByDefault:\n        SSEAlgorithm: {}",
+                    algorithm
+                ),
+                cdk_hint: "new s3.Bucket(this, 'Bucket', { encryption: s3.BucketEncryption.KMS, bucketKeyEnabled: true })".to_string(),
+            },
         }
     }
 }

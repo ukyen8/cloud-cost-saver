@@ -1,5 +1,5 @@
 use crate::error_reporter::ErrorReporter;
-use crate::parsers::cfn::{AWSResourceType, CloudFormation};
+use crate::parsers::cfn::{extract_intrinsic, value_as_bool, AWSResourceType, CloudFormation};
 use crate::parsers::LineMarker;
 use crate::rules::report_violation;
 use crate::rules::violations::S3Violation;
@@ -89,6 +89,67 @@ pub fn check_s3_lifecycle_hygiene<L: LineMarker>(
     }
 }
 
+/// S3-002: Flag KMS-encrypted S3 buckets (`aws:kms` / `aws:kms:dsse`) omitting `BucketKeyEnabled: true`.
+pub fn check_s3_kms_bucket_key<L: LineMarker>(
+    cloudformation: &CloudFormation,
+    error_reporter: &mut ErrorReporter,
+    line_marker: &L,
+) {
+    let Some(resources) = &cloudformation.resources else {
+        return;
+    };
+
+    for (key, resource) in resources {
+        if !matches!(resource.type_, AWSResourceType::S3Bucket) {
+            continue;
+        }
+
+        let Some(rules) = resource
+            .properties
+            .as_ref()
+            .and_then(|p| p.get("BucketEncryption"))
+            .and_then(|be| be.get("ServerSideEncryptionConfiguration"))
+            .and_then(|c| c.as_sequence())
+        else {
+            continue;
+        };
+
+        for rule in rules {
+            let Some(alg) = rule
+                .get("ServerSideEncryptionByDefault")
+                .and_then(|d| d.get("SSEAlgorithm"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+
+            let is_kms =
+                alg.eq_ignore_ascii_case("aws:kms") || alg.eq_ignore_ascii_case("aws:kms:dsse");
+            if !is_kms {
+                continue;
+            }
+
+            if let Some(bke) = rule.get("BucketKeyEnabled") {
+                if extract_intrinsic(bke).is_some() || value_as_bool(bke) == Some(true) {
+                    continue;
+                }
+            }
+
+            report_violation(
+                cloudformation,
+                error_reporter,
+                line_marker,
+                Box::new(S3Violation::KmsWithoutBucketKey {
+                    algorithm: alg.to_string(),
+                }),
+                key,
+                &[key, "Properties", "BucketEncryption"],
+            );
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +212,76 @@ Resources:
         let mut reporter = ErrorReporter::new("template.yaml");
 
         check_s3_lifecycle_hygiene(&cfn, &mut reporter, &lm);
+        assert_eq!(reporter.len(), expected_count);
+    }
+
+    #[rstest]
+    #[case(
+        // KMS bucket without BucketKeyEnabled -> flagged (S3-002)
+        r#"
+Resources:
+  KmsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: alias/my-key
+"#,
+        1
+    )]
+    #[case(
+        // DSSE-KMS bucket with BucketKeyEnabled: false -> flagged (S3-002)
+        r#"
+Resources:
+  DsseBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: false
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms:dsse
+"#,
+        1
+    )]
+    #[case(
+        // KMS bucket with BucketKeyEnabled: true -> compliant
+        r#"
+Resources:
+  OptimizedKmsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+"#,
+        0
+    )]
+    #[case(
+        // AES256 SSE-S3 bucket -> compliant (no KMS request charges)
+        r#"
+Resources:
+  AesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+"#,
+        0
+    )]
+    fn test_s3_002_kms_bucket_key(#[case] yaml: &str, #[case] expected_count: usize) {
+        let mut cfn = parse_cloudformation_str(yaml, "template.yaml").unwrap();
+        cfn.resolve_parameters(None, "default");
+        let lm = YamlLineMarker::from_source(yaml, false);
+        let mut reporter = ErrorReporter::new("template.yaml");
+
+        check_s3_kms_bucket_key(&cfn, &mut reporter, &lm);
         assert_eq!(reporter.len(), expected_count);
     }
 }

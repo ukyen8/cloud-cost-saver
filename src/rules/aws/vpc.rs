@@ -243,6 +243,78 @@ pub fn check_avoidable_public_ipv4<L: LineMarker>(
     }
 }
 
+/// VPC-004: Flag AWS::EC2::FlowLog enabled in Non-Prod or shipping to CloudWatch Logs ($0.50/GB)
+/// instead of S3 ($0.05/GB, ~89% off) in Prod.
+pub fn check_vpc_flow_logs<L: LineMarker>(
+    cloudformation: &CloudFormation,
+    error_reporter: &mut ErrorReporter,
+    line_marker: &L,
+    env_tier: EnvTier,
+) {
+    let Some(resources) = &cloudformation.resources else {
+        return;
+    };
+
+    let s3_bucket_keys: std::collections::HashSet<&str> = resources
+        .iter()
+        .filter(|(_, r)| matches!(r.type_, AWSResourceType::S3Bucket))
+        .map(|(k, _)| k.as_str())
+        .collect();
+
+    for (key, resource) in resources {
+        if !matches!(resource.type_, AWSResourceType::EC2FlowLog) {
+            continue;
+        }
+
+        let props = resource.properties.as_ref();
+        let dest_type = props
+            .and_then(|p| p.get("LogDestinationType"))
+            .and_then(|v| v.as_str());
+
+        let mut dest_texts = Vec::new();
+        let mut dest_refs = Vec::new();
+        if let Some(dest) = props.and_then(|p| p.get("LogDestination")) {
+            collect_text_and_refs(dest, &mut dest_texts, &mut dest_refs);
+        }
+
+        let targets_s3 = dest_type.is_some_and(|s| s.eq_ignore_ascii_case("s3"))
+            || dest_texts.iter().any(|t| t.contains(":s3:::"))
+            || dest_refs
+                .iter()
+                .any(|r| s3_bucket_keys.contains(r.as_str()));
+        let targets_firehose =
+            dest_type.is_some_and(|s| s.eq_ignore_ascii_case("kinesis-data-firehose"));
+        let ships_to_cwl = !targets_s3
+            && !targets_firehose
+            && dest_type.is_none_or(|s| s.eq_ignore_ascii_case("cloud-watch-logs"));
+
+        if env_tier.is_non_prod() {
+            report_violation(
+                cloudformation,
+                error_reporter,
+                line_marker,
+                Box::new(VpcViolation::NonProdFlowLog { ships_to_cwl }),
+                key,
+                &[key],
+            );
+        } else if ships_to_cwl {
+            let path: &[&str] = if props.is_some_and(|p| p.contains_key("LogDestinationType")) {
+                &[key, "Properties", "LogDestinationType"]
+            } else {
+                &[key]
+            };
+            report_violation(
+                cloudformation,
+                error_reporter,
+                line_marker,
+                Box::new(VpcViolation::FlowLogToCloudWatchLogs),
+                key,
+                path,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +534,67 @@ Resources:
         check_avoidable_public_ipv4(&cfn, &mut reporter, &lm);
         assert_eq!(reporter.len(), expected_count);
         assert!((reporter.total_fixed_savings_usd() - expected_fixed_usd).abs() < 0.01);
+    }
+
+    #[rstest]
+    #[case(
+        // Prod FlowLog defaulting to cloud-watch-logs -> flagged (~89% off on S3)
+        r#"
+Resources:
+  ProdFlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId: vpc-123
+      ResourceType: VPC
+      TrafficType: ALL
+      LogGroupName: /vpc/flow
+"#,
+        EnvTier::Prod,
+        1
+    )]
+    #[case(
+        // Prod FlowLog shipping to S3 -> compliant
+        r#"
+Resources:
+  ProdS3FlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId: vpc-123
+      ResourceType: VPC
+      TrafficType: ALL
+      LogDestinationType: s3
+      LogDestination: arn:aws:s3:::my-flow-logs-bucket
+"#,
+        EnvTier::Prod,
+        0
+    )]
+    #[case(
+        // Non-prod FlowLog (even shipping to S3) -> flagged (100% avoidable in non-prod)
+        r#"
+Resources:
+  DevFlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId: vpc-dev
+      ResourceType: VPC
+      TrafficType: ALL
+      LogDestinationType: s3
+      LogDestination: arn:aws:s3:::dev-flow-logs
+"#,
+        EnvTier::NonProd,
+        1
+    )]
+    fn test_vpc_004_flow_logs(
+        #[case] yaml: &str,
+        #[case] env_tier: EnvTier,
+        #[case] expected_count: usize,
+    ) {
+        let mut cfn = parse_cloudformation_str(yaml, "template.yaml").unwrap();
+        cfn.resolve_parameters(None, "default");
+        let lm = YamlLineMarker::from_source(yaml, false);
+        let mut reporter = ErrorReporter::new("template.yaml");
+
+        check_vpc_flow_logs(&cfn, &mut reporter, &lm, env_tier);
+        assert_eq!(reporter.len(), expected_count);
     }
 }

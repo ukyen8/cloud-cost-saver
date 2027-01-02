@@ -364,6 +364,24 @@ impl CloudFormation {
                 }
             }
 
+            // 8. Apply Globals.StateMachine defaults to AWS::Serverless::StateMachine resources
+            if let Some(global_sm_settings) =
+                self.globals.as_ref().and_then(|g| g.state_machine.as_ref())
+            {
+                for resource in resources.values_mut() {
+                    if let AWSResourceType::ServerlessStateMachine = &resource.type_ {
+                        let properties = resource.properties.get_or_insert_with(HashMap::new);
+                        for key in ["Type", "Logging", "Tracing", "PropagateTags"] {
+                            if let Some(val) = global_sm_settings.get(key) {
+                                properties
+                                    .entry(key.to_string())
+                                    .or_insert_with(|| val.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
             self.resources = Some(resources);
         }
     }
@@ -1180,6 +1198,8 @@ pub struct Resource {
     pub properties: Option<HashMap<String, serde_yaml::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cdk_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cdk_source_location: Option<String>,
     #[serde(flatten)]
     pub other: HashMap<String, serde_yaml::Value>,
 }
@@ -1215,6 +1235,7 @@ pub enum AWSResourceType {
     LambdaFunction,
     LambdaServerlessFunction,
     LambdaEventInvokeConfig,
+    LambdaEventSourceMapping,
     EC2VPC,
     EC2RouteTable,
     EC2EIP,
@@ -1222,11 +1243,19 @@ pub enum AWSResourceType {
     EC2VPCEndpoint,
     EC2NatGateway,
     EC2Subnet,
+    EC2FlowLog,
     EC2Volume,
     EC2LaunchTemplate,
     EC2Instance,
     ECSTaskDefinition,
     ECSService,
+    ECRRepository,
+    EFSFileSystem,
+    SQSQueue,
+    StepFunctionsStateMachine,
+    ServerlessStateMachine,
+    KMSKey,
+    KinesisStream,
     ElastiCacheReplicationGroup,
     ElastiCacheCacheCluster,
     OpenSearchDomain,
@@ -1254,7 +1283,9 @@ pub enum AWSResourceType {
     ApiGatewayUsagePlan,
     ApiGatewayApiKey,
     ApiGatewayRequestValidator,
+    WAFv2WebACL,
     WAFWebACLAssociation,
+    CloudFrontDistribution,
     S3Bucket,
     SecretsManagerSecret,
     SecretsManagerRotationSchedule,
@@ -1268,6 +1299,7 @@ impl AWSResourceType {
             Self::LambdaFunction => "AWS::Lambda::Function",
             Self::LambdaServerlessFunction => "AWS::Serverless::Function",
             Self::LambdaEventInvokeConfig => "AWS::Lambda::EventInvokeConfig",
+            Self::LambdaEventSourceMapping => "AWS::Lambda::EventSourceMapping",
             Self::EC2VPC => "AWS::EC2::VPC",
             Self::EC2RouteTable => "AWS::EC2::RouteTable",
             Self::EC2EIP => "AWS::EC2::EIP",
@@ -1275,11 +1307,19 @@ impl AWSResourceType {
             Self::EC2VPCEndpoint => "AWS::EC2::VPCEndpoint",
             Self::EC2NatGateway => "AWS::EC2::NatGateway",
             Self::EC2Subnet => "AWS::EC2::Subnet",
+            Self::EC2FlowLog => "AWS::EC2::FlowLog",
             Self::EC2Volume => "AWS::EC2::Volume",
             Self::EC2LaunchTemplate => "AWS::EC2::LaunchTemplate",
             Self::EC2Instance => "AWS::EC2::Instance",
             Self::ECSTaskDefinition => "AWS::ECS::TaskDefinition",
             Self::ECSService => "AWS::ECS::Service",
+            Self::ECRRepository => "AWS::ECR::Repository",
+            Self::EFSFileSystem => "AWS::EFS::FileSystem",
+            Self::SQSQueue => "AWS::SQS::Queue",
+            Self::StepFunctionsStateMachine => "AWS::StepFunctions::StateMachine",
+            Self::ServerlessStateMachine => "AWS::Serverless::StateMachine",
+            Self::KMSKey => "AWS::KMS::Key",
+            Self::KinesisStream => "AWS::Kinesis::Stream",
             Self::ElastiCacheReplicationGroup => "AWS::ElastiCache::ReplicationGroup",
             Self::ElastiCacheCacheCluster => "AWS::ElastiCache::CacheCluster",
             Self::OpenSearchDomain => "AWS::OpenSearchService::Domain",
@@ -1309,7 +1349,9 @@ impl AWSResourceType {
             Self::ApiGatewayUsagePlan => "AWS::ApiGateway::UsagePlan",
             Self::ApiGatewayApiKey => "AWS::ApiGateway::ApiKey",
             Self::ApiGatewayRequestValidator => "AWS::ApiGateway::RequestValidator",
+            Self::WAFv2WebACL => "AWS::WAFv2::WebACL",
             Self::WAFWebACLAssociation => "AWS::WAFv2::WebACLAssociation",
+            Self::CloudFrontDistribution => "AWS::CloudFront::Distribution",
             Self::S3Bucket => "AWS::S3::Bucket",
             Self::SecretsManagerSecret => "AWS::SecretsManager::Secret",
             Self::SecretsManagerRotationSchedule => "AWS::SecretsManager::RotationSchedule",
@@ -1338,6 +1380,7 @@ impl<'de> Deserialize<'de> for AWSResourceType {
             "AWS::LAMBDA::FUNCTION" => Self::LambdaFunction,
             "AWS::SERVERLESS::FUNCTION" => Self::LambdaServerlessFunction,
             "AWS::LAMBDA::EVENTINVOKECONFIG" => Self::LambdaEventInvokeConfig,
+            "AWS::LAMBDA::EVENTSOURCEMAPPING" => Self::LambdaEventSourceMapping,
             "AWS::EC2::VPC" => Self::EC2VPC,
             "AWS::EC2::ROUTETABLE" => Self::EC2RouteTable,
             "AWS::EC2::EIP" => Self::EC2EIP,
@@ -1345,11 +1388,19 @@ impl<'de> Deserialize<'de> for AWSResourceType {
             "AWS::EC2::VPCENDPOINT" => Self::EC2VPCEndpoint,
             "AWS::EC2::NATGATEWAY" => Self::EC2NatGateway,
             "AWS::EC2::SUBNET" => Self::EC2Subnet,
+            "AWS::EC2::FLOWLOG" => Self::EC2FlowLog,
             "AWS::EC2::VOLUME" => Self::EC2Volume,
             "AWS::EC2::LAUNCHTEMPLATE" => Self::EC2LaunchTemplate,
             "AWS::EC2::INSTANCE" => Self::EC2Instance,
             "AWS::ECS::TASKDEFINITION" => Self::ECSTaskDefinition,
             "AWS::ECS::SERVICE" => Self::ECSService,
+            "AWS::ECR::REPOSITORY" => Self::ECRRepository,
+            "AWS::EFS::FILESYSTEM" => Self::EFSFileSystem,
+            "AWS::SQS::QUEUE" => Self::SQSQueue,
+            "AWS::STEPFUNCTIONS::STATEMACHINE" => Self::StepFunctionsStateMachine,
+            "AWS::SERVERLESS::STATEMACHINE" => Self::ServerlessStateMachine,
+            "AWS::KMS::KEY" => Self::KMSKey,
+            "AWS::KINESIS::STREAM" => Self::KinesisStream,
             "AWS::ELASTICACHE::REPLICATIONGROUP" => Self::ElastiCacheReplicationGroup,
             "AWS::ELASTICACHE::CACHECLUSTER" => Self::ElastiCacheCacheCluster,
             "AWS::OPENSEARCHSERVICE::DOMAIN" => Self::OpenSearchDomain,
@@ -1379,9 +1430,13 @@ impl<'de> Deserialize<'de> for AWSResourceType {
             "AWS::APIGATEWAY::USAGEPLAN" => Self::ApiGatewayUsagePlan,
             "AWS::APIGATEWAY::APIKEY" => Self::ApiGatewayApiKey,
             "AWS::APIGATEWAY::REQUESTVALIDATOR" => Self::ApiGatewayRequestValidator,
+            "AWS::WAFV2::WEBACL" | "AWS::WAF::WEBACL" | "AWS::WAFREGIONAL::WEBACL" => {
+                Self::WAFv2WebACL
+            }
             "AWS::WAFV2::WEBACLASSOCIATION" | "AWS::WAFREGIONAL::WEBACLASSOCIATION" => {
                 Self::WAFWebACLAssociation
             }
+            "AWS::CLOUDFRONT::DISTRIBUTION" => Self::CloudFrontDistribution,
             "AWS::S3::BUCKET" => Self::S3Bucket,
             "AWS::SECRETSMANAGER::SECRET" => Self::SecretsManagerSecret,
             "AWS::SECRETSMANAGER::ROTATIONSCHEDULE" => Self::SecretsManagerRotationSchedule,
@@ -1422,10 +1477,15 @@ impl<'de> Deserialize<'de> for Resource {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
+        let cdk_source_location = map
+            .get("Metadata")
+            .and_then(crate::parsers::cdk_source::extract_inline_cdk_source_yaml);
+
         Ok(Resource {
             type_: resource_type,
             properties,
             cdk_path,
+            cdk_source_location,
             other: map.into_iter().collect(),
         })
     }
