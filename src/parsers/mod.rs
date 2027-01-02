@@ -267,12 +267,7 @@ impl LineMarker for YamlLineMarker {
             return true;
         }
         let resource_line = self.get_resource_line(&[resource_key]);
-        if resource_line != violation_line
-            && self.suppressions.is_suppressed(rule_code, resource_line)
-        {
-            return true;
-        }
-        false
+        resource_line != violation_line && self.suppressions.is_suppressed(rule_code, resource_line)
     }
 }
 

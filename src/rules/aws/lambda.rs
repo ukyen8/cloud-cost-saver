@@ -186,13 +186,8 @@ impl ExplicitLogGroup {
 
         // 4. Direct match against `/aws/lambda/<LogicalId>`
         let expected_logical = format!("/aws/lambda/{}", logical_id);
-        if self.exact_name.as_deref() == Some(expected_logical.as_str())
+        self.exact_name.as_deref() == Some(expected_logical.as_str())
             || self.texts.iter().any(|t| t == &expected_logical)
-        {
-            return true;
-        }
-
-        false
     }
 }
 
