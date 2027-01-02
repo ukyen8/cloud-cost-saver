@@ -699,6 +699,127 @@ pub fn check_lambda_provisioned_concurrency_autoscaling<L: LineMarker>(
     }
 }
 
+/// LAMBDA-010: Flag AWS::Lambda::EventSourceMapping (and SAM SQS/Kinesis/DynamoDB Events)
+/// using BatchSize: 1 or omitting free pre-invocation FilterCriteria.
+pub fn check_lambda_event_source_mappings<L: LineMarker>(
+    cloudformation: &CloudFormation,
+    error_reporter: &mut ErrorReporter,
+    line_marker: &L,
+) {
+    let Some(resources) = &cloudformation.resources else {
+        return;
+    };
+
+    for (key, resource) in resources {
+        match &resource.type_ {
+            AWSResourceType::LambdaEventSourceMapping => {
+                let props = resource.properties.as_ref();
+                if props.and_then(|p| p.get("Enabled")).and_then(value_as_bool) == Some(false) {
+                    continue;
+                }
+
+                let batch_size_one = props
+                    .and_then(|p| p.get("BatchSize"))
+                    .and_then(value_as_u64)
+                    == Some(1);
+                let has_filter_criteria = props
+                    .and_then(|p| p.get("FilterCriteria"))
+                    .is_some_and(filter_criteria_is_configured);
+                let missing_filter_criteria = !has_filter_criteria;
+
+                if batch_size_one || missing_filter_criteria {
+                    let path: &[&str] = if batch_size_one {
+                        &[key, "Properties", "BatchSize"]
+                    } else {
+                        &[key]
+                    };
+                    report_violation(
+                        cloudformation,
+                        error_reporter,
+                        line_marker,
+                        Box::new(LambdaViolation::EventSourceMappingTuning {
+                            batch_size_one,
+                            missing_filter_criteria,
+                        }),
+                        key,
+                        path,
+                    );
+                }
+            }
+            AWSResourceType::LambdaServerlessFunction => {
+                let Some(events) = resource
+                    .properties
+                    .as_ref()
+                    .and_then(|p| p.get("Events"))
+                    .and_then(|e| e.as_mapping())
+                else {
+                    continue;
+                };
+
+                for (ev_key, ev) in events {
+                    let Some(ev_type) = ev.get("Type").and_then(|t| t.as_str()) else {
+                        continue;
+                    };
+                    if !matches!(
+                        ev_type.to_ascii_uppercase().as_str(),
+                        "SQS" | "KINESIS" | "DYNAMODB"
+                    ) {
+                        continue;
+                    }
+
+                    let ev_props = ev.get("Properties");
+                    if ev_props
+                        .and_then(|p| p.get("Enabled"))
+                        .and_then(value_as_bool)
+                        == Some(false)
+                    {
+                        continue;
+                    }
+
+                    let batch_size_one = ev_props
+                        .and_then(|p| p.get("BatchSize"))
+                        .and_then(value_as_u64)
+                        == Some(1);
+                    let has_filter_criteria = ev_props
+                        .and_then(|p| p.get("FilterCriteria"))
+                        .is_some_and(filter_criteria_is_configured);
+                    let missing_filter_criteria = !has_filter_criteria;
+
+                    if batch_size_one || missing_filter_criteria {
+                        let ev_name = ev_key.as_str().unwrap_or("");
+                        let path_vec: Vec<&str> = if !ev_name.is_empty() {
+                            vec![key, "Properties", "Events", ev_name]
+                        } else {
+                            vec![key, "Properties", "Events"]
+                        };
+                        report_violation(
+                            cloudformation,
+                            error_reporter,
+                            line_marker,
+                            Box::new(LambdaViolation::EventSourceMappingTuning {
+                                batch_size_one,
+                                missing_filter_criteria,
+                            }),
+                            key,
+                            &path_vec,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn filter_criteria_is_configured(fc: &serde_yaml::Value) -> bool {
+    if crate::parsers::cfn::extract_intrinsic(fc).is_some() {
+        return true;
+    }
+    fc.get("Filters")
+        .and_then(|f| f.as_sequence())
+        .is_some_and(|seq| !seq.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,6 +941,64 @@ Resources:
             &lm,
             workspace_has_gateway_endpoint,
         );
+        assert_eq!(reporter.len(), expected_count);
+    }
+
+    #[rstest]
+    #[case(
+        // EventSourceMapping with BatchSize: 1 and no FilterCriteria -> 1 finding
+        r#"
+Resources:
+  SqsMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: arn:aws:sqs:us-east-1:123456789012:orders
+      FunctionName: !Ref OrdersFn
+      BatchSize: 1
+"#,
+        1
+    )]
+    #[case(
+        // EventSourceMapping with BatchSize: 10 and FilterCriteria -> compliant (0 findings)
+        r#"
+Resources:
+  FilteredMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: arn:aws:sqs:us-east-1:123456789012:orders
+      FunctionName: !Ref OrdersFn
+      BatchSize: 10
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      FilterCriteria:
+        Filters:
+          - Pattern: '{"body":{"type":["CREATED"]}}'
+"#,
+        0
+    )]
+    #[case(
+        // SAM Function with SQS event missing FilterCriteria -> 1 finding
+        r#"
+Resources:
+  OrdersConsumer:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: index.handler
+      Events:
+        FromQueue:
+          Type: SQS
+          Properties:
+            Queue: arn:aws:sqs:us-east-1:123456789012:orders
+            BatchSize: 1
+"#,
+        1
+    )]
+    fn test_lambda_010_event_source_mapping(#[case] yaml: &str, #[case] expected_count: usize) {
+        let mut cfn = parse_cloudformation_str(yaml, "template.yaml").unwrap();
+        cfn.resolve_parameters(None, "default");
+        let lm = YamlLineMarker::from_source(yaml, false);
+        let mut reporter = ErrorReporter::new("template.yaml");
+
+        check_lambda_event_source_mappings(&cfn, &mut reporter, &lm);
         assert_eq!(reporter.len(), expected_count);
     }
 }

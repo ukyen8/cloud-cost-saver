@@ -312,13 +312,22 @@
         .env-container.active {
             display: block;
         }
+
+        .footer {
+            margin-top: 2.5rem;
+            padding-top: 1.25rem;
+            border-top: 1px solid var(--border-color);
+            text-align: center;
+            color: var(--subtext-color);
+            font-size: 0.84rem;
+        }
     </style>
 </head>
 
 <body>
     <div class="header">
         <h1>Cloud Cost Saver (ccs)</h1>
-        <div class="timestamp">Generated on 2027-01-01 16:00:58 &bull; Total across all environments: $228.44/mo fixed (14 findings: 10 drop-in, 4 advisory)</div>
+        <div class="timestamp">Generated on 2027-01-02 12:32:04 &bull; Total across all environments: $195.78/mo fixed (14 findings: 9 drop-in, 5 advisory)</div>
     </div>
 
     <div class="controls">
@@ -332,7 +341,7 @@
 
     <div class="summary-grid">
         <div class="summary-card">
-            <div id="stat-fixed" class="stat-value savings">$228.44/mo</div>
+            <div id="stat-fixed" class="stat-value savings">$195.78/mo</div>
             <div class="stat-label">Fixed Monthly Savings</div>
         </div>
         
@@ -342,11 +351,11 @@
         </div>
         
         <div class="summary-card">
-            <div id="stat-dropin" class="stat-value">10</div>
+            <div id="stat-dropin" class="stat-value">9</div>
             <div class="stat-label">Drop-In Wins</div>
         </div>
         <div class="summary-card">
-            <div id="stat-advisory" class="stat-value">4</div>
+            <div id="stat-advisory" class="stat-value">5</div>
             <div class="stat-label">Architecture Advisories</div>
         </div>
     </div>
@@ -354,9 +363,9 @@
     
     <div id="env-dev" class="env-container"
         data-issues="14"
-        data-dropin="10"
-        data-advisory="4"
-        data-fixed="$228.44/mo"
+        data-dropin="9"
+        data-advisory="5"
+        data-fixed="$195.78/mo"
         data-usage="$58.50/mo"
         data-rate="up to 71%">
 
@@ -383,624 +392,7 @@
         
         <div class="resource-group">
             <div class="resource-header">
-                <h2 class="resource-name">AnalyticsAuroraCluster</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">RDS-001</span>
-                        <span class="violation-title">Non-Prod Aurora Serverless v2 Scale-to-Zero</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">~$43.80/mo fixed (0.5 -&#62; 0 idle ACU ($0.12/ACU-hr))</span>
-                    </div>
-                    <div class="violation-message">Aurora Serverless v2 cluster in non-prod sets MinCapacity: 0.5 ACU (~$43.80/mo idle floor). Setting MinCapacity: 0 enables auto-pause to $0.00/hr compute when idle.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> Aurora Serverless v2 bills $0.12/ACU-hour ($87.60/mo per ACU). Keeping MinCapacity at 0.5 ACU costs ~$43.80/mo even with zero queries.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Set ServerlessV2ScalingConfiguration.MinCapacity to 0 in non-prod.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Requires Aurora PostgreSQL (13.15+, 14.12+, 15.7+, 16.3+) or Aurora MySQL (3.08.0+) supporting Serverless v2 auto-pause.</li>
-                            
-                            <li>First connection after auto-pause experiences a ~15-second resume latency; ensure dev DB client timeouts exceed 15s.</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>ServerlessV2ScalingConfiguration:
-  MinCapacity: 0.5
-  MaxCapacity: 4</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>ServerlessV2ScalingConfiguration:
-  MinCapacity: 0
-  MaxCapacity: 4
-  SecondsUntilAutoPause: 300</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 37</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">OrdersApiStage</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">APIGW-002</span>
-                        <span class="violation-title">Non-Prod API Gateway Cache Cluster Enabled</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">~$14.60/mo fixed (0.5 GB cache cluster eliminated)</span>
-                    </div>
-                    <div class="violation-message">API Gateway stage enables a 0.5 GB cache cluster in non-prod, costing ~$14.60/mo fixed hourly even at zero requests.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> API Gateway cache clusters bill continuously per hour ($0.020/hr = $14.60/mo for 0.5 GB up to $3.80/hr = $2,774/mo for 237 GB). Size 0.5 GB bills ~$14.60/mo.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Set CacheClusterEnabled: false in non-prod environments.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Ensure cache invalidation/TTL integration tests do not strictly require dedicated API Gateway stage cache nodes in dev.</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>Properties:
-  CacheClusterEnabled: true
-  CacheClusterSize: &#34;0.5&#34;</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>Properties:
-  CacheClusterEnabled: !If [IsProd, true, false]</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 75</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">OrdersPostgresInstance</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">RDS-002</span>
-                        <span class="violation-title">Non-Prod RDS Multi-AZ Standby Enabled</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">~$49.64/mo fixed (2x Multi-AZ -&#62; 1x Single-AZ instance &#38; storage)</span>
-                    </div>
-                    <div class="violation-message">Non-prod RDS instance (db.t3.medium) enables MultiAZ: true, doubling instance and storage cost (~$49.64/mo saved by disabling standby).</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> RDS Multi-AZ provisions a synchronous standby replica in a second AZ, doubling (2x) both hourly DB instance and gp2/gp3/io1 storage charges.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Set MultiAZ: false in non-prod environments.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Single-AZ RDS instances have brief (~1-3 min) downtime during maintenance windows or AZ hardware replacement, acceptable for non-prod.</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>Properties:
-  MultiAZ: true</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>Properties:
-  MultiAZ: !If [IsProd, true, false]</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 47</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">OrdersRestApi</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">APIGW-001</span>
-                        <span class="violation-title">API Gateway REST API -&#62; HTTP API (v2)</span>
-                        
-                        <span class="badge-advisory">Architecture Advisory</span>
-                        
-                        <span class="badge-savings">71% rate cut ($3.50/M -&#62; $1.00/M requests) [~$25.00/mo est.]</span>
-                    </div>
-                    <div class="violation-message">API Gateway REST API v1 uses no detected REST-only features (WAF, Usage Plans/API Keys, Request Validators, Private Endpoints, Caching). Migrating to HTTP API (AWS::ApiGatewayV2::Api / AWS::Serverless::HttpApi) cuts request charges by ~71% ($3.50/M -&#62; $1.00/M).</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> API Gateway REST APIs charge $3.50 per million requests (first 333M) vs $1.00 per million requests on HTTP APIs v2 (~71.4% reduction) with lower latency.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Replace AWS::Serverless::Api / AWS::ApiGateway::RestApi with AWS::Serverless::HttpApi / AWS::ApiGatewayV2::Api.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Confirm no external stack attaches WAFv2 WebACLs, Usage Plans, API Keys, Resource Policies, VTL velocity mapping templates, or X-Ray active tracing to this REST API.</li>
-                            
-                            <li>Verify Lambda authorizers/handlers handle HTTP API payload format v2.0 (or set PayloadFormatVersion: &#39;1.0&#39; for backwards compatibility).</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>MyApi:
-  Type: AWS::Serverless::Api
-  Properties:
-    StageName: prod</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>MyHttpApi:
-  Type: AWS::Serverless::HttpApi
-  Properties:
-    StageName: prod</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 65</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">OrdersTable</h2>
-                <span class="issue-count">3 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">DDB-001</span>
-                        <span class="violation-title">Non-Prod DynamoDB Provisioned Capacity</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">~$2.85/mo fixed (idle hourly RCU/WCU -&#62; $0.00/mo on-demand)</span>
-                    </div>
-                    <div class="violation-message">Non-prod DynamoDB table uses PROVISIONED billing (5 RCU / 5 WCU = ~$2.85/mo fixed). Switching to PAY_PER_REQUEST scales idle cost to $0.00/mo.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> Provisioned DynamoDB bills $0.00065/WCU-hr ($0.4745/mo) and $0.00013/RCU-hr ($0.0949/mo) 24/7. PAY_PER_REQUEST charges $0.00/mo when idle (and AWS reduced On-Demand rates by 50% in Nov 2024).</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Switch BillingMode to PAY_PER_REQUEST and remove ProvisionedThroughput.</summary>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>Properties:
-  BillingMode: PROVISIONED
-  ProvisionedThroughput:
-    ReadCapacityUnits: 5
-    WriteCapacityUnits: 5</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>Properties:
-  BillingMode: PAY_PER_REQUEST</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 53</span>
-                        
-                    </div>
-                </li>
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">DDB-002</span>
-                        <span class="violation-title">DynamoDB GSI ProjectionType ALL</span>
-                        
-                        <span class="badge-advisory">Architecture Advisory</span>
-                        
-                        <span class="badge-savings">50% rate cut (up to 50%+ off GSI storage &#38; write amplification) [~$12.00/mo est.]</span>
-                    </div>
-                    <div class="violation-message">Global Secondary Index &#39;ByCustomer&#39; uses ProjectionType: ALL, duplicating 100% of item attributes across storage ($0.25/GB-mo) and every GSI write.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> ProjectionType: ALL copies the entire base item into the GSI, doubling $0.25/GB-mo storage and consuming extra GSI WCUs whenever any unindexed attribute changes.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Use ProjectionType: KEYS_ONLY or INCLUDE with only the queried attributes.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Check all Query/Scan calls targeting this GSI in application code to verify which attributes are read from the index response.</li>
-                            
-                            <li>Note: Modifying an existing GSI&#39;s ProjectionType requires recreating the GSI.</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>GlobalSecondaryIndexes:
-  - IndexName: ByCustomer
-    Projection:
-      ProjectionType: ALL</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>GlobalSecondaryIndexes:
-  - IndexName: ByCustomer
-    Projection:
-      ProjectionType: KEYS_ONLY</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 59</span>
-                        
-                    </div>
-                </li>
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">DDB-003</span>
-                        <span class="violation-title">Non-Prod DynamoDB Point-in-Time Recovery (PITR)</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">44% rate cut ($0.45 -&#62; $0.25/GB-mo ($0.20/GB-mo PITR removed)) [~$10.00/mo est.]</span>
-                    </div>
-                    <div class="violation-message">DynamoDB table enables PointInTimeRecoveryEnabled: true in non-prod, adding $0.20/GB-month in continuous backup charges.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> Point-in-Time Recovery costs $0.20/GB-month on top of $0.25/GB-month table storage (+80% storage surcharge).</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Disable PointInTimeRecoveryEnabled in non-prod environments.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Ensure non-prod test data can be re-seeded from fixtures or snapshots without needing 35-day continuous PITR.</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>PointInTimeRecoverySpecification:
-  PointInTimeRecoveryEnabled: true</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>PointInTimeRecoverySpecification:
-  PointInTimeRecoveryEnabled: !If [IsProd, true, false]</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 57</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">PublicNatAz1</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">VPC-001</span>
-                        <span class="violation-title">Non-Prod NAT Gateway Fixed Hourly Cost</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">~$32.85/mo fixed (+ $0.045/GB data processing avoided)</span>
-                    </div>
-                    <div class="violation-message">NAT Gateway deployed in non-prod environment (3 NAT Gateway(s) in VPC = ~$98.55/mo total fixed). Eliminating this gateway saves ~$32.85/mo fixed + $0.045/GB.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> AWS bills $0.045/hr (~$32.85/mo for 730 hrs) per NAT Gateway unconditionally, plus $0.045/GB processed. A default 3-AZ CDK VPC costs ~$98.55/mo before any traffic.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Gate NAT Gateways with an IsProd condition or set natGateways: 0 in non-prod.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Ensure non-prod compute uses free S3/DynamoDB Gateway Endpoints, runs in public subnets with strict Security Groups, or shares a lightweight NAT instance (e.g., fck-nat t4g.nano ~$3/mo).</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>NatGateway:
-  Type: AWS::EC2::NatGateway
-  Properties:
-    SubnetId: !Ref PublicSubnet1
-    AllocationId: !GetAtt Eip.AllocationId</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>NatGateway:
-  Type: AWS::EC2::NatGateway
-  Condition: IsProd
-  Properties:
-    SubnetId: !Ref PublicSubnet1
-    AllocationId: !GetAtt Eip.AllocationId</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 6</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">PublicNatAz2</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">VPC-001</span>
-                        <span class="violation-title">Non-Prod NAT Gateway Fixed Hourly Cost</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">~$32.85/mo fixed (+ $0.045/GB data processing avoided)</span>
-                    </div>
-                    <div class="violation-message">NAT Gateway deployed in non-prod environment (3 NAT Gateway(s) in VPC = ~$98.55/mo total fixed). Eliminating this gateway saves ~$32.85/mo fixed + $0.045/GB.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> AWS bills $0.045/hr (~$32.85/mo for 730 hrs) per NAT Gateway unconditionally, plus $0.045/GB processed. A default 3-AZ CDK VPC costs ~$98.55/mo before any traffic.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Gate NAT Gateways with an IsProd condition or set natGateways: 0 in non-prod.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Ensure non-prod compute uses free S3/DynamoDB Gateway Endpoints, runs in public subnets with strict Security Groups, or shares a lightweight NAT instance (e.g., fck-nat t4g.nano ~$3/mo).</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>NatGateway:
-  Type: AWS::EC2::NatGateway
-  Properties:
-    SubnetId: !Ref PublicSubnet1
-    AllocationId: !GetAtt Eip.AllocationId</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>NatGateway:
-  Type: AWS::EC2::NatGateway
-  Condition: IsProd
-  Properties:
-    SubnetId: !Ref PublicSubnet1
-    AllocationId: !GetAtt Eip.AllocationId</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 11</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">PublicNatAz3</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">VPC-001</span>
-                        <span class="violation-title">Non-Prod NAT Gateway Fixed Hourly Cost</span>
-                        
-                        <span class="badge-dropin">Drop-In Win</span>
-                        
-                        <span class="badge-savings">~$32.85/mo fixed (+ $0.045/GB data processing avoided)</span>
-                    </div>
-                    <div class="violation-message">NAT Gateway deployed in non-prod environment (3 NAT Gateway(s) in VPC = ~$98.55/mo total fixed). Eliminating this gateway saves ~$32.85/mo fixed + $0.045/GB.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> AWS bills $0.045/hr (~$32.85/mo for 730 hrs) per NAT Gateway unconditionally, plus $0.045/GB processed. A default 3-AZ CDK VPC costs ~$98.55/mo before any traffic.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Gate NAT Gateways with an IsProd condition or set natGateways: 0 in non-prod.</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Ensure non-prod compute uses free S3/DynamoDB Gateway Endpoints, runs in public subnets with strict Security Groups, or shares a lightweight NAT instance (e.g., fck-nat t4g.nano ~$3/mo).</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>NatGateway:
-  Type: AWS::EC2::NatGateway
-  Properties:
-    SubnetId: !Ref PublicSubnet1
-    AllocationId: !GetAtt Eip.AllocationId</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>NatGateway:
-  Type: AWS::EC2::NatGateway
-  Condition: IsProd
-  Properties:
-    SubnetId: !Ref PublicSubnet1
-    AllocationId: !GetAtt Eip.AllocationId</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 16</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">SqsInterfaceEndpoint</h2>
-                <span class="issue-count">1 finding(s)</span>
-            </div>
-            <ul class="violation-list">
-                
-                <li class="violation-item">
-                    <div class="violation-header">
-                        <span class="violation-code">VPC-002</span>
-                        <span class="violation-title">Non-Prod Interface VPC Endpoint Sprawl</span>
-                        
-                        <span class="badge-advisory">Architecture Advisory</span>
-                        
-                        <span class="badge-savings">~$14.60/mo fixed ($0.01/hr per ENI + $0.01/GB)</span>
-                    </div>
-                    <div class="violation-message">Interface VPC Endpoint (sqs) in non-prod across 2 AZ/subnet(s) incurs ~$14.60/mo fixed hourly charges even when idle.</div>
-                    <div class="pricing-note"><strong>Pricing:</strong> AWS PrivateLink Interface Endpoints cost $0.01/hr (~$7.30/mo) per subnet/AZ ENI (2 subnet(s) = ~$14.60/mo), unlike free S3/DynamoDB Gateway Endpoints.</div>
-
-                    <details class="remediation-box">
-                        <summary>Actionable Fix: Restrict Interface VPC Endpoints to production via Condition: IsProd (or limit SubnetIds to 1 AZ in non-prod).</summary>
-                        
-                        <ul class="safety-list">
-                            
-                            <li>Verify private subnets have an alternative route to AWS APIs in non-prod (or gate Interface Endpoints behind an IsProd condition).</li>
-                            
-                        </ul>
-                        
-                        <div class="diff-grid">
-                            <div>
-                                <strong>Before (IaC):</strong>
-                                <pre><code>InterfaceEndpoint:
-  Type: AWS::EC2::VPCEndpoint
-  Properties:
-    VpcEndpointType: Interface
-    SubnetIds: [!Ref Sub1, !Ref Sub2]</code></pre>
-                            </div>
-                            <div>
-                                <strong>After (IaC):</strong>
-                                <pre><code>InterfaceEndpoint:
-  Type: AWS::EC2::VPCEndpoint
-  Condition: IsProd
-  Properties:
-    VpcEndpointType: Interface
-    SubnetIds: [!Ref Sub1, !Ref Sub2]</code></pre>
-                            </div>
-                        </div>
-                        
-                    </details>
-
-                    <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
-                        
-                        <span>Line: 26</span>
-                        
-                    </div>
-                </li>
-                
-            </ul>
-        </div>
-        
-        <div class="resource-group">
-            <div class="resource-header">
-                <h2 class="resource-name">ThirdPartyApiSecret</h2>
+                <h2 class="resource-name">ApiSecret</h2>
                 <span class="issue-count">1 finding(s)</span>
             </div>
             <ul class="violation-list">
@@ -1049,9 +441,10 @@
                     </details>
 
                     <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
                         
-                        <span>Line: 94</span>
+                        <span>Line: 91</span>
+                        
                         
                     </div>
                 </li>
@@ -1061,7 +454,7 @@
         
         <div class="resource-group">
             <div class="resource-header">
-                <h2 class="resource-name">UploadsBucket</h2>
+                <h2 class="resource-name">ArtifactsBucket</h2>
                 <span class="issue-count">1 finding(s)</span>
             </div>
             <ul class="violation-list">
@@ -1117,9 +510,10 @@
                     </details>
 
                     <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
                         
-                        <span>Line: 82</span>
+                        <span>Line: 74</span>
+                        
                         
                     </div>
                 </li>
@@ -1129,7 +523,223 @@
         
         <div class="resource-group">
             <div class="resource-header">
-                <h2 class="resource-name">WorkerDataVolume</h2>
+                <h2 class="resource-name">DevApiStage</h2>
+                <span class="issue-count">1 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">APIGW-002</span>
+                        <span class="violation-title">Non-Prod API Gateway Cache Cluster Enabled</span>
+                        
+                        <span class="badge-dropin">Drop-In Win</span>
+                        
+                        <span class="badge-savings">~$14.60/mo fixed (0.5 GB cache cluster eliminated)</span>
+                    </div>
+                    <div class="violation-message">API Gateway stage enables a 0.5 GB cache cluster in non-prod, costing ~$14.60/mo fixed hourly even at zero requests.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> API Gateway cache clusters bill continuously per hour ($0.020/hr = $14.60/mo for 0.5 GB up to $3.80/hr = $2,774/mo for 237 GB). Size 0.5 GB bills ~$14.60/mo.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Set CacheClusterEnabled: false in non-prod environments.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Ensure cache invalidation/TTL integration tests do not strictly require dedicated API Gateway stage cache nodes in dev.</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>Properties:
+  CacheClusterEnabled: true
+  CacheClusterSize: &#34;0.5&#34;</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>Properties:
+  CacheClusterEnabled: !If [IsProd, true, false]</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 67</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">DevAurora</h2>
+                <span class="issue-count">1 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">RDS-001</span>
+                        <span class="violation-title">Non-Prod Aurora Serverless v2 Scale-to-Zero</span>
+                        
+                        <span class="badge-dropin">Drop-In Win</span>
+                        
+                        <span class="badge-savings">~$43.80/mo fixed (0.5 -&#62; 0 idle ACU ($0.12/ACU-hr))</span>
+                    </div>
+                    <div class="violation-message">Aurora Serverless v2 cluster in non-prod sets MinCapacity: 0.5 ACU (~$43.80/mo idle floor). Setting MinCapacity: 0 enables auto-pause to $0.00/hr compute when idle.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> Aurora Serverless v2 bills $0.12/ACU-hour ($87.60/mo per ACU). Keeping MinCapacity at 0.5 ACU costs ~$43.80/mo even with zero queries.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Set ServerlessV2ScalingConfiguration.MinCapacity to 0 in non-prod.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Requires Aurora PostgreSQL (13.15+, 14.12+, 15.7+, 16.3+) or Aurora MySQL (3.08.0+) supporting Serverless v2 auto-pause.</li>
+                            
+                            <li>First connection after auto-pause experiences a ~15-second resume latency; ensure dev DB client timeouts exceed 15s.</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>ServerlessV2ScalingConfiguration:
+  MinCapacity: 0.5
+  MaxCapacity: 4</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>ServerlessV2ScalingConfiguration:
+  MinCapacity: 0
+  MaxCapacity: 4
+  SecondsUntilAutoPause: 300</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 28</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">DevPostgres</h2>
+                <span class="issue-count">2 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">RDS-002</span>
+                        <span class="violation-title">Non-Prod RDS Multi-AZ Standby Enabled</span>
+                        
+                        <span class="badge-dropin">Drop-In Win</span>
+                        
+                        <span class="badge-savings">~$49.64/mo fixed (2x Multi-AZ -&#62; 1x Single-AZ instance &#38; storage)</span>
+                    </div>
+                    <div class="violation-message">Non-prod RDS instance (db.t3.medium) enables MultiAZ: true, doubling instance and storage cost (~$49.64/mo saved by disabling standby).</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> RDS Multi-AZ provisions a synchronous standby replica in a second AZ, doubling (2x) both hourly DB instance and gp2/gp3/io1 storage charges.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Set MultiAZ: false in non-prod environments.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Single-AZ RDS instances have brief (~1-3 min) downtime during maintenance windows or AZ hardware replacement, acceptable for non-prod.</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>Properties:
+  MultiAZ: true</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>Properties:
+  MultiAZ: !If [IsProd, true, false]</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 38</span>
+                        
+                        
+                    </div>
+                </li>
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">RDS-004</span>
+                        <span class="violation-title">RDS x86 -&#62; Graviton Instance Family Upgrade</span>
+                        
+                        <span class="badge-advisory">Architecture Advisory</span>
+                        
+                        <span class="badge-savings">~$2.19/mo fixed (db.t3.medium -&#62; db.t4g.medium)</span>
+                    </div>
+                    <div class="violation-message">RDS uses x86 instance class &#39;db.t3.medium&#39;. Migrating to AWS Graviton &#39;db.t4g.medium&#39; cuts hourly DB compute cost by ~4.4% (~$2.19/mo saved).</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> Managed RDS Graviton instances (&#39;db.t4g.medium&#39;) cost ~4.4% less per hour in us-east-1 than x86 &#39;db.t3.medium&#39; instances with no SQL/driver changes required.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Migrate DBInstanceClass from &#39;db.t3.medium&#39; to AWS Graviton &#39;db.t4g.medium&#39;.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Verify configured RDS engine version supports Graviton3 (db.m7g/r7g require PostgreSQL &#62;= 13.10/14.7/15.2/16.1, MySQL &#62;= 8.0.32, MariaDB &#62;= 10.6.12, or Aurora PostgreSQL &#62;= 14.9/15.4 / Aurora MySQL &#62;= 3.04; db.t4g supports PostgreSQL &#62;= 12.5, MySQL &#62;= 8.0.23).</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>Properties:
+  DBInstanceClass: db.t3.medium</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>Properties:
+  DBInstanceClass: db.t4g.medium</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 37</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">LegacyVolume</h2>
                 <span class="issue-count">1 finding(s)</span>
             </div>
             <ul class="violation-list">
@@ -1141,9 +751,9 @@
                         
                         <span class="badge-dropin">Drop-In Win</span>
                         
-                        <span class="badge-savings">~$4.00/mo fixed ($0.10 -&#62; $0.08/GB-mo EBS storage)</span>
+                        <span class="badge-savings">~$2.00/mo fixed ($0.10 -&#62; $0.08/GB-mo EBS storage)</span>
                     </div>
-                    <div class="violation-message">EBS volume (200 GB) uses legacy gp2 storage ($0.10/GB-mo). Switching to gp3 ($0.08/GB-mo) saves 20% (~$4.00/mo) with higher baseline 3,000 IOPS.</div>
+                    <div class="violation-message">EBS volume (100 GB) uses legacy gp2 storage ($0.10/GB-mo). Switching to gp3 ($0.08/GB-mo) saves 20% (~$2.00/mo) with higher baseline 3,000 IOPS.</div>
                     <div class="pricing-note"><strong>Pricing:</strong> EBS gp3 costs $0.08/GB-month vs $0.10/GB-month for gp2 (20% reduction) while providing 3,000 IOPS and 125 MB/s throughput free (gp2 only provides 3 IOPS/GB).</div>
 
                     <details class="remediation-box">
@@ -1173,9 +783,405 @@
                     </details>
 
                     <div class="location-info">
-                        <span>File: <span class="file-path">src/fixtures/aws/cfn-v050-finops.yaml</span></span>
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
                         
-                        <span>Line: 91</span>
+                        <span>Line: 88</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">NatA</h2>
+                <span class="issue-count">1 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">VPC-001</span>
+                        <span class="violation-title">Non-Prod NAT Gateway Fixed Hourly Cost</span>
+                        
+                        <span class="badge-dropin">Drop-In Win</span>
+                        
+                        <span class="badge-savings">~$32.85/mo fixed (+ $0.045/GB data processing avoided)</span>
+                    </div>
+                    <div class="violation-message">NAT Gateway deployed in non-prod environment (2 NAT Gateway(s) in VPC = ~$65.70/mo total fixed). Eliminating this gateway saves ~$32.85/mo fixed + $0.045/GB.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> AWS bills $0.045/hr (~$32.85/mo for 730 hrs) per NAT Gateway unconditionally, plus $0.045/GB processed. A default 3-AZ CDK VPC costs ~$98.55/mo before any traffic.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Gate NAT Gateways with an IsProd condition or set natGateways: 0 in non-prod.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Ensure non-prod compute uses free S3/DynamoDB Gateway Endpoints, runs in public subnets with strict Security Groups, or shares a lightweight NAT instance (e.g., fck-nat t4g.nano ~$3/mo).</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>NatGateway:
+  Type: AWS::EC2::NatGateway
+  Properties:
+    SubnetId: !Ref PublicSubnet1
+    AllocationId: !GetAtt Eip.AllocationId</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>NatGateway:
+  Type: AWS::EC2::NatGateway
+  Condition: IsProd
+  Properties:
+    SubnetId: !Ref PublicSubnet1
+    AllocationId: !GetAtt Eip.AllocationId</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 6</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">NatB</h2>
+                <span class="issue-count">1 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">VPC-001</span>
+                        <span class="violation-title">Non-Prod NAT Gateway Fixed Hourly Cost</span>
+                        
+                        <span class="badge-dropin">Drop-In Win</span>
+                        
+                        <span class="badge-savings">~$32.85/mo fixed (+ $0.045/GB data processing avoided)</span>
+                    </div>
+                    <div class="violation-message">NAT Gateway deployed in non-prod environment (2 NAT Gateway(s) in VPC = ~$65.70/mo total fixed). Eliminating this gateway saves ~$32.85/mo fixed + $0.045/GB.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> AWS bills $0.045/hr (~$32.85/mo for 730 hrs) per NAT Gateway unconditionally, plus $0.045/GB processed. A default 3-AZ CDK VPC costs ~$98.55/mo before any traffic.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Gate NAT Gateways with an IsProd condition or set natGateways: 0 in non-prod.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Ensure non-prod compute uses free S3/DynamoDB Gateway Endpoints, runs in public subnets with strict Security Groups, or shares a lightweight NAT instance (e.g., fck-nat t4g.nano ~$3/mo).</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>NatGateway:
+  Type: AWS::EC2::NatGateway
+  Properties:
+    SubnetId: !Ref PublicSubnet1
+    AllocationId: !GetAtt Eip.AllocationId</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>NatGateway:
+  Type: AWS::EC2::NatGateway
+  Condition: IsProd
+  Properties:
+    SubnetId: !Ref PublicSubnet1
+    AllocationId: !GetAtt Eip.AllocationId</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 10</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">OrdersTable</h2>
+                <span class="issue-count">3 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">DDB-001</span>
+                        <span class="violation-title">Non-Prod DynamoDB Provisioned Capacity</span>
+                        
+                        <span class="badge-dropin">Drop-In Win</span>
+                        
+                        <span class="badge-savings">~$2.85/mo fixed (idle hourly RCU/WCU -&#62; $0.00/mo on-demand)</span>
+                    </div>
+                    <div class="violation-message">Non-prod DynamoDB table uses PROVISIONED billing (5 RCU / 5 WCU = ~$2.85/mo fixed). Switching to PAY_PER_REQUEST scales idle cost to $0.00/mo.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> Provisioned DynamoDB bills $0.00065/WCU-hr ($0.4745/mo) and $0.00013/RCU-hr ($0.0949/mo) 24/7. PAY_PER_REQUEST charges $0.00/mo when idle (and AWS reduced On-Demand rates by 50% in Nov 2024).</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Switch BillingMode to PAY_PER_REQUEST and remove ProvisionedThroughput.</summary>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>Properties:
+  BillingMode: PROVISIONED
+  ProvisionedThroughput:
+    ReadCapacityUnits: 5
+    WriteCapacityUnits: 5</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>Properties:
+  BillingMode: PAY_PER_REQUEST</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 44</span>
+                        
+                        
+                    </div>
+                </li>
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">DDB-002</span>
+                        <span class="violation-title">DynamoDB GSI ProjectionType ALL</span>
+                        
+                        <span class="badge-advisory">Architecture Advisory</span>
+                        
+                        <span class="badge-savings">50% rate cut (up to 50%+ off GSI storage &#38; write amplification) [~$12.00/mo est.]</span>
+                    </div>
+                    <div class="violation-message">Global Secondary Index &#39;ByStatus&#39; uses ProjectionType: ALL, duplicating 100% of item attributes across storage ($0.25/GB-mo) and every GSI write.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> ProjectionType: ALL copies the entire base item into the GSI, doubling $0.25/GB-mo storage and consuming extra GSI WCUs whenever any unindexed attribute changes.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Use ProjectionType: KEYS_ONLY or INCLUDE with only the queried attributes.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Check all Query/Scan calls targeting this GSI in application code to verify which attributes are read from the index response.</li>
+                            
+                            <li>Note: Modifying an existing GSI&#39;s ProjectionType requires recreating the GSI.</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>GlobalSecondaryIndexes:
+  - IndexName: ByStatus
+    Projection:
+      ProjectionType: ALL</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>GlobalSecondaryIndexes:
+  - IndexName: ByStatus
+    Projection:
+      ProjectionType: KEYS_ONLY</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 50</span>
+                        
+                        
+                    </div>
+                </li>
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">DDB-003</span>
+                        <span class="violation-title">Non-Prod DynamoDB Point-in-Time Recovery (PITR)</span>
+                        
+                        <span class="badge-dropin">Drop-In Win</span>
+                        
+                        <span class="badge-savings">44% rate cut ($0.45 -&#62; $0.25/GB-mo ($0.20/GB-mo PITR removed)) [~$10.00/mo est.]</span>
+                    </div>
+                    <div class="violation-message">DynamoDB table enables PointInTimeRecoveryEnabled: true in non-prod, adding $0.20/GB-month in continuous backup charges.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> Point-in-Time Recovery costs $0.20/GB-month on top of $0.25/GB-month table storage (+80% storage surcharge).</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Disable PointInTimeRecoveryEnabled in non-prod environments.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Ensure non-prod test data can be re-seeded from fixtures or snapshots without needing 35-day continuous PITR.</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>PointInTimeRecoverySpecification:
+  PointInTimeRecoveryEnabled: true</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>PointInTimeRecoverySpecification:
+  PointInTimeRecoveryEnabled: !If [IsProd, true, false]</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 48</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">PublicRestApi</h2>
+                <span class="issue-count">1 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">APIGW-001</span>
+                        <span class="violation-title">API Gateway REST API -&#62; HTTP API (v2)</span>
+                        
+                        <span class="badge-advisory">Architecture Advisory</span>
+                        
+                        <span class="badge-savings">71% rate cut ($3.50/M -&#62; $1.00/M requests) [~$25.00/mo est.]</span>
+                    </div>
+                    <div class="violation-message">API Gateway REST API v1 uses no detected REST-only features (WAF, Usage Plans/API Keys, Request Validators, Private Endpoints, Caching). Migrating to HTTP API (AWS::ApiGatewayV2::Api / AWS::Serverless::HttpApi) cuts request charges by ~71% ($3.50/M -&#62; $1.00/M).</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> API Gateway REST APIs charge $3.50 per million requests (first 333M) vs $1.00 per million requests on HTTP APIs v2 (~71.4% reduction) with lower latency.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Replace AWS::Serverless::Api / AWS::ApiGateway::RestApi with AWS::Serverless::HttpApi / AWS::ApiGatewayV2::Api.</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Confirm no external stack attaches WAFv2 WebACLs, Usage Plans, API Keys, Resource Policies, VTL velocity mapping templates, or X-Ray active tracing to this REST API.</li>
+                            
+                            <li>Verify Lambda authorizers/handlers handle HTTP API payload format v2.0 (or set PayloadFormatVersion: &#39;1.0&#39; for backwards compatibility).</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>MyApi:
+  Type: AWS::Serverless::Api
+  Properties:
+    StageName: prod</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>MyHttpApi:
+  Type: AWS::Serverless::HttpApi
+  Properties:
+    StageName: prod</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 56</span>
+                        
+                        
+                    </div>
+                </li>
+                
+            </ul>
+        </div>
+        
+        <div class="resource-group">
+            <div class="resource-header">
+                <h2 class="resource-name">SqsVpce</h2>
+                <span class="issue-count">1 finding(s)</span>
+            </div>
+            <ul class="violation-list">
+                
+                <li class="violation-item">
+                    <div class="violation-header">
+                        <span class="violation-code">VPC-002</span>
+                        <span class="violation-title">Non-Prod Interface VPC Endpoint Sprawl</span>
+                        
+                        <span class="badge-advisory">Architecture Advisory</span>
+                        
+                        <span class="badge-savings">~$14.60/mo fixed ($0.01/hr per ENI + $0.01/GB)</span>
+                    </div>
+                    <div class="violation-message">Interface VPC Endpoint (sqs) in non-prod across 2 AZ/subnet(s) incurs ~$14.60/mo fixed hourly charges even when idle.</div>
+                    <div class="pricing-note"><strong>Pricing:</strong> AWS PrivateLink Interface Endpoints cost $0.01/hr (~$7.30/mo) per subnet/AZ ENI (2 subnet(s) = ~$14.60/mo), unlike free S3/DynamoDB Gateway Endpoints.</div>
+
+                    <details class="remediation-box">
+                        <summary>Actionable Fix: Restrict Interface VPC Endpoints to production via Condition: IsProd (or limit SubnetIds to 1 AZ in non-prod).</summary>
+                        
+                        <ul class="safety-list">
+                            
+                            <li>Verify private subnets have an alternative route to AWS APIs in non-prod (or gate Interface Endpoints behind an IsProd condition).</li>
+                            
+                        </ul>
+                        
+                        <div class="diff-grid">
+                            <div>
+                                <strong>Before (IaC):</strong>
+                                <pre><code>InterfaceEndpoint:
+  Type: AWS::EC2::VPCEndpoint
+  Properties:
+    VpcEndpointType: Interface
+    SubnetIds: [!Ref Sub1, !Ref Sub2]</code></pre>
+                            </div>
+                            <div>
+                                <strong>After (IaC):</strong>
+                                <pre><code>InterfaceEndpoint:
+  Type: AWS::EC2::VPCEndpoint
+  Condition: IsProd
+  Properties:
+    VpcEndpointType: Interface
+    SubnetIds: [!Ref Sub1, !Ref Sub2]</code></pre>
+                            </div>
+                        </div>
+                        
+                    </details>
+
+                    <div class="location-info">
+                        <span>File: <span class="file-path">tests/fixtures/cfn/finops-multi-service.yaml</span></span>
+                        
+                        <span>Line: 19</span>
+                        
                         
                     </div>
                 </li>
@@ -1186,6 +1192,10 @@
         
     </div>
     
+
+    <footer class="footer">
+        Cloud Cost Saver (<code>cloud-cost-saver</code> v0.8.0) &bull; Pricing Provenance: region <code>us-east-1</code> &bull; model <code>on-demand-730h</code> &bull; snapshot <code>2027-01</code>
+    </footer>
 
     <script>
         function showEnvironment(envName) {

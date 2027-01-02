@@ -1,3 +1,4 @@
+pub(crate) mod cdk_source;
 pub(crate) mod cfn;
 pub(crate) mod config;
 
@@ -7,20 +8,31 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SuppressionDirective {
+    pub comment_line: usize,
+    pub code: String,
+}
+
 pub trait LineMarker {
     fn get_resource_line(&self, paths: &[&str]) -> Option<usize>;
-    fn is_suppressed(
+    fn matching_suppressions(
         &self,
         rule_code: &str,
         resource_key: &str,
         violation_line: Option<usize>,
-    ) -> bool;
+    ) -> Vec<SuppressionDirective>;
+
+    fn declared_suppressions(&self) -> &[SuppressionDirective] {
+        &[]
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct SuppressionMap {
-    file_suppressions: HashSet<String>,
-    line_suppressions: HashMap<usize, HashSet<String>>,
+    file_suppressions: Vec<SuppressionDirective>,
+    line_suppressions: HashMap<usize, Vec<SuppressionDirective>>,
+    declared: Vec<SuppressionDirective>,
 }
 
 impl SuppressionMap {
@@ -30,7 +42,7 @@ impl SuppressionMap {
         }
 
         let mut map = Self::default();
-        let mut pending_comment_rules: HashSet<String> = HashSet::new();
+        let mut pending_comment_rules: Vec<SuppressionDirective> = Vec::new();
 
         for (idx, line) in doc.lines().enumerate() {
             let line_num = idx + 1;
@@ -45,9 +57,23 @@ impl SuppressionMap {
             if trimmed.starts_with('#') {
                 let comment_body = trimmed.trim_start_matches('#').trim();
                 if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore-file:") {
-                    map.file_suppressions.extend(rules);
+                    for code in rules {
+                        let dir = SuppressionDirective {
+                            comment_line: line_num,
+                            code,
+                        };
+                        map.record_declared(&dir);
+                        map.file_suppressions.push(dir);
+                    }
                 } else if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore:") {
-                    pending_comment_rules.extend(rules);
+                    for code in rules {
+                        let dir = SuppressionDirective {
+                            comment_line: line_num,
+                            code,
+                        };
+                        map.record_declared(&dir);
+                        pending_comment_rules.push(dir);
+                    }
                 }
                 continue;
             }
@@ -57,18 +83,34 @@ impl SuppressionMap {
                 map.line_suppressions
                     .entry(line_num)
                     .or_default()
-                    .extend(pending_comment_rules.drain());
+                    .append(&mut pending_comment_rules);
             }
 
             // Check for trailing inline comment outside quotes
             if let Some(comment_body) = extract_trailing_comment(line) {
                 if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore-file:") {
-                    map.file_suppressions.extend(rules);
+                    for code in rules {
+                        let dir = SuppressionDirective {
+                            comment_line: line_num,
+                            code,
+                        };
+                        map.record_declared(&dir);
+                        map.file_suppressions.push(dir);
+                    }
                 } else if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore:") {
+                    let mut dirs = Vec::with_capacity(rules.len());
+                    for code in rules {
+                        let dir = SuppressionDirective {
+                            comment_line: line_num,
+                            code,
+                        };
+                        map.record_declared(&dir);
+                        dirs.push(dir);
+                    }
                     map.line_suppressions
                         .entry(line_num)
                         .or_default()
-                        .extend(rules);
+                        .extend(dirs);
                 }
             }
         }
@@ -76,19 +118,41 @@ impl SuppressionMap {
         map
     }
 
-    pub fn is_suppressed(&self, rule_code: &str, line: Option<usize>) -> bool {
-        let normalized = normalize_rule_code(rule_code);
-        if matches_suppression_set(&self.file_suppressions, &normalized) {
-            return true;
+    fn record_declared(&mut self, dir: &SuppressionDirective) {
+        if !self.declared.contains(dir) {
+            self.declared.push(dir.clone());
         }
+    }
+
+    pub fn declared(&self) -> &[SuppressionDirective] {
+        &self.declared
+    }
+
+    pub fn matching_directives(
+        &self,
+        rule_code: &str,
+        line: Option<usize>,
+    ) -> Vec<SuppressionDirective> {
+        let normalized = normalize_rule_code(rule_code);
+        let mut hits = Vec::new();
+
+        for dir in &self.file_suppressions {
+            if dir.code == "*" || dir.code == normalized {
+                hits.push(dir.clone());
+            }
+        }
+
         if let Some(line_num) = line {
             if let Some(rules) = self.line_suppressions.get(&line_num) {
-                if matches_suppression_set(rules, &normalized) {
-                    return true;
+                for dir in rules {
+                    if (dir.code == "*" || dir.code == normalized) && !hits.contains(dir) {
+                        hits.push(dir.clone());
+                    }
                 }
             }
         }
-        false
+
+        hits
     }
 }
 
@@ -257,17 +321,31 @@ impl LineMarker for YamlLineMarker {
         self.fallback_resource_line(paths[0])
     }
 
-    fn is_suppressed(
+    fn matching_suppressions(
         &self,
         rule_code: &str,
         resource_key: &str,
         violation_line: Option<usize>,
-    ) -> bool {
-        if self.suppressions.is_suppressed(rule_code, violation_line) {
-            return true;
-        }
+    ) -> Vec<SuppressionDirective> {
+        let mut hits = self
+            .suppressions
+            .matching_directives(rule_code, violation_line);
         let resource_line = self.get_resource_line(&[resource_key]);
-        resource_line != violation_line && self.suppressions.is_suppressed(rule_code, resource_line)
+        if resource_line != violation_line {
+            for dir in self
+                .suppressions
+                .matching_directives(rule_code, resource_line)
+            {
+                if !hits.contains(&dir) {
+                    hits.push(dir);
+                }
+            }
+        }
+        hits
+    }
+
+    fn declared_suppressions(&self) -> &[SuppressionDirective] {
+        self.suppressions.declared()
     }
 }
 

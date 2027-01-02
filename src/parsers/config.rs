@@ -75,31 +75,47 @@ pub enum RuleType {
     LAMBDA_007,
     LAMBDA_008,
     LAMBDA_009,
+    LAMBDA_010,
     CW_001,
     CW_002,
     CW_003,
     VPC_001,
     VPC_002,
     VPC_003,
+    VPC_004,
     ECS_001,
     ECS_002,
     CACHE_001,
     ELB_001,
     RDS_001,
     RDS_002,
+    RDS_003,
+    RDS_004,
     DDB_001,
     DDB_002,
     DDB_003,
     APIGW_001,
     APIGW_002,
     S3_001,
+    S3_002,
     EBS_001,
     SEC_001,
+    ECR_001,
+    EFS_001,
+    SQS_001,
+    SFN_001,
+    KMS_001,
+    KIN_001,
+    CF_001,
 }
 
 impl RuleType {
     pub fn code(&self) -> String {
         self.as_ref().replace('_', "-")
+    }
+
+    pub fn iter_enabled_any(rule_config: &RuleConfig) -> bool {
+        Self::iter().any(|r| rule_config.enabled(r))
     }
 }
 
@@ -144,11 +160,13 @@ impl UsageTier {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
 pub enum ConfidenceTier {
     #[serde(rename = "drop-in")]
+    #[value(name = "drop-in")]
     DropIn,
     #[serde(rename = "advisory")]
+    #[value(name = "advisory")]
     Advisory,
 }
 
@@ -299,14 +317,22 @@ impl RuleConfig {
                 | RuleType::CW_002
                 | RuleType::VPC_001
                 | RuleType::VPC_003
+                | RuleType::VPC_004
                 | RuleType::CACHE_001
                 | RuleType::RDS_001
                 | RuleType::RDS_002
+                | RuleType::RDS_003
                 | RuleType::DDB_001
                 | RuleType::DDB_003
                 | RuleType::APIGW_002
                 | RuleType::S3_001
-                | RuleType::EBS_001 => RuleTypeConfig {
+                | RuleType::S3_002
+                | RuleType::EBS_001
+                | RuleType::ECR_001
+                | RuleType::EFS_001
+                | RuleType::SQS_001
+                | RuleType::KIN_001
+                | RuleType::CF_001 => RuleTypeConfig {
                     enabled: true,
                     config_detail: RuleTypeConfigDetail::Simple,
                 },
@@ -338,14 +364,18 @@ impl RuleConfig {
                 // Architecture Advisories: enabled out-of-the-box in Recommended & Strict (non-blocking unless Strict)
                 RuleType::LAMBDA_002
                 | RuleType::LAMBDA_008
+                | RuleType::LAMBDA_010
                 | RuleType::CW_003
                 | RuleType::VPC_002
                 | RuleType::ECS_001
                 | RuleType::ECS_002
                 | RuleType::ELB_001
+                | RuleType::RDS_004
                 | RuleType::DDB_002
                 | RuleType::APIGW_001
-                | RuleType::SEC_001 => RuleTypeConfig {
+                | RuleType::SEC_001
+                | RuleType::SFN_001
+                | RuleType::KMS_001 => RuleTypeConfig {
                     enabled: include_advisories,
                     config_detail: RuleTypeConfigDetail::Simple,
                 },
@@ -416,8 +446,20 @@ mod tests {
         assert!(cfn.enabled(RuleType::APIGW_001));
         assert!(cfn.enabled(RuleType::APIGW_002));
         assert!(cfn.enabled(RuleType::S3_001));
+        assert!(cfn.enabled(RuleType::S3_002));
         assert!(cfn.enabled(RuleType::EBS_001));
         assert!(cfn.enabled(RuleType::SEC_001));
+        assert!(cfn.enabled(RuleType::ECR_001));
+        assert!(cfn.enabled(RuleType::RDS_003));
+        assert!(cfn.enabled(RuleType::RDS_004));
+        assert!(cfn.enabled(RuleType::EFS_001));
+        assert!(cfn.enabled(RuleType::VPC_004));
+        assert!(cfn.enabled(RuleType::SQS_001));
+        assert!(cfn.enabled(RuleType::SFN_001));
+        assert!(cfn.enabled(RuleType::KMS_001));
+        assert!(cfn.enabled(RuleType::LAMBDA_010));
+        assert!(cfn.enabled(RuleType::KIN_001));
+        assert!(cfn.enabled(RuleType::CF_001));
 
         let cw_retention = cfn.get_rule(RuleType::CW_001).unwrap();
         assert_eq!(cw_retention.config_detail.get_threshold_int(), Some(30));
@@ -428,7 +470,19 @@ mod tests {
         let mut cfn = RuleConfig::default();
         cfn.apply_preset(Preset::Minimal);
         assert!(cfn.enabled(RuleType::LAMBDA_001));
+        assert!(cfn.enabled(RuleType::S3_002));
+        assert!(cfn.enabled(RuleType::ECR_001));
+        assert!(cfn.enabled(RuleType::RDS_003));
+        assert!(cfn.enabled(RuleType::EFS_001));
+        assert!(cfn.enabled(RuleType::VPC_004));
+        assert!(cfn.enabled(RuleType::SQS_001));
+        assert!(cfn.enabled(RuleType::KIN_001));
+        assert!(cfn.enabled(RuleType::CF_001));
         assert!(!cfn.enabled(RuleType::LAMBDA_002));
+        assert!(!cfn.enabled(RuleType::LAMBDA_010));
+        assert!(!cfn.enabled(RuleType::SFN_001));
+        assert!(!cfn.enabled(RuleType::RDS_004));
+        assert!(!cfn.enabled(RuleType::KMS_001));
         assert!(!cfn.enabled(RuleType::CW_003));
         assert!(!cfn.enabled(RuleType::APIGW_001));
         assert!(!cfn.enabled(RuleType::LAMBDA_003));

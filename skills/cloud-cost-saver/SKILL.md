@@ -4,10 +4,11 @@ description: >-
   Quantify monthly AWS cost savings ($/mo and % unit-rate cuts) and safely patch
   CloudFormation, AWS SAM (template.yaml / samconfig.toml), and AWS CDK
   constructs using cloud-cost-saver (ccs). Use when asked to reduce AWS cloud
-  bills, run a FinOps or IaC cost audit, right-size NAT Gateways, Elastic IPs,
-  ALB/CLB Load Balancers, ECS Fargate, ElastiCache, OpenSearch, Lambda,
-  CloudWatch Logs, RDS, Aurora Serverless, DynamoDB, API Gateway, S3, EBS, or
-  Secrets Manager, or optimize AWS templates before deployment.
+  bills, run a FinOps or IaC cost audit, right-size NAT Gateways, VPC Flow Logs,
+  Elastic IPs, ALB/CLB Load Balancers, CloudFront, WAFv2, ECS Fargate, ECR,
+  ElastiCache, OpenSearch, Lambda, Step Functions, CloudWatch Logs, RDS, Aurora
+  Serverless, DynamoDB, API Gateway, S3, EBS, EFS, SQS, Kinesis, KMS, or Secrets
+  Manager, or optimize AWS templates before deployment.
 ---
 
 # Cloud Cost Saver (`cloud-cost-saver` / `ccs`) — Automated AWS FinOps Workflow
@@ -48,13 +49,15 @@ Invoke `cloud-cost-saver` through the bundled [`scripts/run-ccs.sh`](scripts/run
 - Pass `-t <file-or-dir>` only when templates are outside the workspace root (zero-flag `scan` auto-discovers `./cdk.out/*.template.json` first, then `./template.yaml` + `./samconfig.toml`).
 - Pass `-s <path/to/samconfig.toml>` if `samconfig.toml` is in a non-root directory.
 - Pass `-e <env>` (e.g., `-e dev` or `-e prod`) only when the user asks to evaluate a specific environment tier override.
+- Need full offline pricing math or before/after examples for a specific rule? Run `"<path-to-this-skill>/scripts/run-ccs.sh" explain <RULE-ID>`.
 
 Parse the JSON output (`schema_version: "1.0"`):
 - Provenance metadata: `pricing_region` (`"us-east-1"`), `pricing_model` (`"on-demand-730h"`), and `pricing_updated_at`.
 - `summary`: `total_fixed_monthly_savings_usd`, `total_estimated_usage_monthly_savings_usd`, `drop_in_findings`, `advisory_findings`, and per-environment rollups in `environments[]`.
-- `findings[]`: `code`, `title`, `confidence_tier` (`"drop-in"` | `"advisory"`), `environment`, `environment_tier` (`"prod"` | `"non-prod"`), `resource_id`, `resource_type`, `cdk_path`, `file`, `line`, `fixed_monthly_savings_usd`, `estimated_usage_monthly_savings_usd`, `rate_reduction_percent`, `unit_rate_delta`, `pricing_explanation`, `safety_checks`, and `remediation` (`summary`, `before_yaml`, `after_yaml`, `cdk_hint`).
+- `findings[]`: `code`, `title`, `confidence_tier` (`"drop-in"` | `"advisory"`), `environment`, `environment_tier` (`"prod"` | `"non-prod"`), `resource_id`, `resource_type`, `cdk_path`, `source_location`, `file`, `line`, `fixed_monthly_savings_usd`, `estimated_usage_monthly_savings_usd`, `rate_reduction_percent`, `unit_rate_delta`, `pricing_explanation`, `safety_checks`, and `remediation` (`summary`, `before_yaml`, `after_yaml`, `cdk_hint`).
+- Optional `unused_suppressions[]`: stale or unknown `# ccs-ignore` directives that no longer match any active finding and can be cleaned up.
 
-**Completion criterion:** JSON `{ pricing_region, pricing_model, summary, findings }` is parsed. If `summary.total_findings == 0`, report that no avoidable cost leaks were detected across the scanned environment(s) and stop.
+**Completion criterion:** JSON `{ pricing_region, pricing_model, summary, findings }` is parsed. If `summary.total_findings == 0`, report that no avoidable cost leaks were detected across the scanned environment(s) (mentioning any stale `unused_suppressions` if present) and stop.
 
 ---
 
@@ -63,13 +66,13 @@ Parse the JSON output (`schema_version: "1.0"`):
 Map every finding to its editable authoring source and verify its preconditions in application code:
 
 1. **Locate the authoring construct (never hand-edit generated `cdk.out/*.template.json`):**
-   - **CDK (`cdk_path != null`):** Split `cdk_path` (`<StackName>/<ConstructId>/...`) and locate the construct definition in TypeScript, Python, Go, Java, or C# source files (`lib/`, `bin/`, `src/`, `infra/`). Use `remediation.cdk_hint` as the target construct pattern.
+   - **CDK (`cdk_path != null`):** If `finding.source_location` is populated (resolved automatically from `cdk.out/tree.json`, `cdk.out/manifest.json`, or `aws:cdk:metadata` traces, e.g., `"lib/api-stack.ts:28"` or `"infra/worker_stack.py:54"`), open that authoring file and line directly. Otherwise split `cdk_path` (`<StackName>/<ConstructId>/...`) to locate the construct definition in `lib/`, `bin/`, `src/`, or `infra/`. Use `remediation.cdk_hint` as the target construct pattern.
    - **SAM / CloudFormation (`cdk_path == null`):** Read `file` around `line` (1-indexed). Check `Globals`, `Parameters`, `Mappings`, `Conditions`, and `samconfig.toml` if the property is inherited or environment-parameterized.
 2. **Audit `finding.safety_checks` against application source code:**
-   - Read [`references/codebase-safety-checks.md`](references/codebase-safety-checks.md) and run the matching source checks (`Dockerfile` multi-arch/`arm64` & `SIGTERM` handling, `package.json`, `pyproject.toml`/`requirements.txt`, `Cargo.toml`, Lambda layers, CloudWatch Metric/Subscription Filters, ElastiCache/OpenSearch engine versions & index replicas, ALB listener rules, DynamoDB `Query`/`Scan` attribute usage, API Gateway REST features & Lambda event v2 handlers, Secrets Manager SDK/IAM calls).
+   - Read [`references/codebase-safety-checks.md`](references/codebase-safety-checks.md) and run the matching source checks (`Dockerfile` multi-arch/`arm64` & `SIGTERM` handling, `package.json`, `pyproject.toml`/`requirements.txt`, `Cargo.toml`, Lambda layers & `EventSourceMapping` batch/filter handlers, Step Functions ASL `< 5 min` / `.waitForTaskToken` / idempotency, CloudWatch Metric/Subscription Filters, RDS/ElastiCache/OpenSearch engine versions, KMS KeyPolicies & encryption context ARNs, SQS SDK socket timeouts, DynamoDB GSI `Query`/`Scan` projections, API Gateway REST features & Lambda event v2 handlers, Secrets Manager SDK/IAM calls).
 3. **Classify each finding with concrete repo evidence:**
    - **`SAFE`**: All `safety_checks` verified compatible in source; ready to patch IaC directly.
-   - **`NEEDS APP EDIT`**: Compatible once paired with specific application, `Dockerfile`, or IAM code edits (cite exact app files/lines alongside the IaC change).
+   - **`NEEDS APP EDIT`**: Compatible once paired with specific application, `Dockerfile`, ASL, or IAM code edits (cite exact app files/lines alongside the IaC change).
    - **`KEEP / SUPPRESS`**: Workload legitimately requires the current configuration; recommend an inline `# ccs-ignore: <CODE> -- <reason>` comment (YAML) or `.addMetadata('ccs', { ignore: [{ id: '<CODE>', reason: '...' }] })` (CDK) instead of changing infrastructure behavior.
 
 **Completion criterion:** Every finding is mapped to an editable source file + line and assigned `SAFE`, `NEEDS APP EDIT`, or `KEEP / SUPPRESS` with evidence from the codebase.
