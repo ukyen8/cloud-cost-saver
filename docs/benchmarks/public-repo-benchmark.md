@@ -1,6 +1,6 @@
 # Public AWS IaC Benchmark
 
-Performance, parser resilience, and FinOps rule distribution benchmark for `ccs` across **20 public AWS SAM, AWS CloudFormation, and AWS CDK repositories** (**1,276 templates**).
+Performance, parser resilience, and FinOps rule distribution benchmark for `cloud-cost-saver` across **20 public AWS SAM, AWS CloudFormation, and AWS CDK repositories** (**1,276 templates**).
 
 ## Summary
 
@@ -23,10 +23,10 @@ Two passes were run per repository:
 
 ```sh
 # 1. Default mode (conservative prod-safe auto-classification)
-ccs scan -t <repo> --usage-tier medium --format json --no-fail
+cloud-cost-saver scan -t <repo> --usage-tier medium --format json --no-fail
 
 # 2. Non-prod mode (simulating dev/staging deployment of the same templates)
-ccs scan -t <repo> -e dev --usage-tier medium --format json --no-fail
+cloud-cost-saver scan -t <repo> -e dev --usage-tier medium --format json --no-fail
 ```
 
 ## Per-Repository Results
@@ -82,7 +82,7 @@ ccs scan -t <repo> -e dev --usage-tier medium --format json --no-fail
 
 ## Real-World CloudFormation & Monorepo Compatibility
 
-Scanning large multi-project repositories exercises edge cases outside standard CloudFormation specifications. `ccs` handles these patterns without failing directory scans:
+Scanning large multi-project repositories exercises edge cases outside standard CloudFormation specifications. `cloud-cost-saver` handles these patterns without failing directory scans:
 
 - **YAML Short Tags Across All Sections:** Supports `!Ref`, `!Select`, `!ValueOf`, and `Fn::*` tags inside `Rules`, `Outputs`, `Metadata`, `Parameters`, and `Globals` in addition to `Resources`.
 - **CloudFormation Macros & Language Extensions:** Tolerates `AWS::LanguageExtensions` loop keys (`Fn::ForEach::*`) and macro resource types (such as `Rain::Module` mappings).

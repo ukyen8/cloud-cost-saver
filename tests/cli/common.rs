@@ -10,14 +10,6 @@ pub fn cloud_cost_saver_bin() -> Command {
     Command::new(cloud_cost_saver_bin_path())
 }
 
-pub fn ccs_bin_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ccs"))
-}
-
-pub fn ccs_bin() -> Command {
-    Command::new(ccs_bin_path())
-}
-
 pub fn fixture_path(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")

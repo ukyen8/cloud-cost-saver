@@ -1,4 +1,4 @@
-use crate::common::{ccs_bin, fixture_path};
+use crate::common::{cloud_cost_saver_bin, fixture_path};
 use serde_json::Value;
 
 #[test]
@@ -7,7 +7,7 @@ fn test_json_report_uniform_schema_contract() {
     let cdk_path = fixture_path("cdk/Networking-Dev.template.json");
 
     // 1. SAM / CloudFormation finding (cdk_path must still exist as explicit null)
-    let sam_out = ccs_bin()
+    let sam_out = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -82,7 +82,7 @@ fn test_json_report_uniform_schema_contract() {
     }
 
     // 2. Synthesized CDK finding (cdk_path populated alongside resource_id and resource_type)
-    let cdk_out = ccs_bin()
+    let cdk_out = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -110,7 +110,7 @@ fn test_finops_multi_service_savings_summary_and_reports() {
     let template_path = fixture_path("cfn/finops-multi-service.yaml");
 
     // 1. JSON report with --usage-tier medium in dev environment
-    let out_json = ccs_bin()
+    let out_json = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -194,7 +194,7 @@ fn test_finops_multi_service_savings_summary_and_reports() {
     }
 
     // 2. CLI Text report includes Executive Savings Summary & badges
-    let out_text = ccs_bin()
+    let out_text = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -216,7 +216,7 @@ fn test_finops_multi_service_savings_summary_and_reports() {
     assert!(text.contains("[ADVISORY]"));
 
     // 3. HTML report renders executive cards, remediation diffs, and line numbers
-    let out_html = ccs_bin()
+    let out_html = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -360,7 +360,7 @@ fn test_cfn_event_invoke_config_omission_and_html_report() {
     let template_path = fixture_path("cfn/event-invoke-config.json");
 
     // JSON output checks omission flagged, 0 retries passes
-    let out_json = ccs_bin()
+    let out_json = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -382,7 +382,7 @@ fn test_cfn_event_invoke_config_omission_and_html_report() {
     );
 
     // HTML report displays CDK construct path and exact line number
-    let out_html = ccs_bin()
+    let out_html = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",

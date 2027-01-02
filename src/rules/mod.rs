@@ -10,7 +10,7 @@ use crate::rules::violations::Violation;
 
 /// Central reporting helper that resolves exact 1-based line numbers, extracts CDK construct paths
 /// and optional authoring source locations, and applies template-level metadata, resource-level
-/// metadata, and inline `# ccs-ignore` suppressions (recording used directives).
+/// metadata, and inline `# cloud-cost-saver-ignore` (or `# ccs-ignore`) suppressions (recording used directives).
 pub(crate) fn report_violation<L: LineMarker>(
     cloudformation: &CloudFormation,
     error_reporter: &mut ErrorReporter,

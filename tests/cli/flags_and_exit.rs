@@ -1,4 +1,4 @@
-use crate::common::{ccs_bin, fixture_path};
+use crate::common::{cloud_cost_saver_bin, fixture_path};
 use serde_json::Value;
 use std::fs;
 use tempfile::TempDir;
@@ -8,7 +8,7 @@ fn test_presets_ignore_and_no_fail_exit_codes() {
     let template_path = fixture_path("cfn/basic-lambda.yaml");
 
     // Default preset is `recommended`: LAMBDA-001 (drop-in) & LAMBDA-002 (advisory) enabled; LAMBDA-003 ($0 tag governance) disabled
-    let out_rec = ccs_bin()
+    let out_rec = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -34,7 +34,7 @@ fn test_presets_ignore_and_no_fail_exit_codes() {
     assert_eq!(rec_codes, vec!["LAMBDA-001", "LAMBDA-002"]);
 
     // Minimal preset enables Drop-In rules only (LAMBDA-001), omitting advisories (LAMBDA-002) and tag governance (LAMBDA-003)
-    let out_min = ccs_bin()
+    let out_min = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -58,7 +58,7 @@ fn test_presets_ignore_and_no_fail_exit_codes() {
     assert_eq!(min_codes, vec!["LAMBDA-001"]);
 
     // Strict preset enables LAMBDA-001, LAMBDA-002, LAMBDA-003
-    let out_strict = ccs_bin()
+    let out_strict = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -83,7 +83,7 @@ fn test_presets_ignore_and_no_fail_exit_codes() {
     assert_eq!(strict_codes, vec!["LAMBDA-001", "LAMBDA-002", "LAMBDA-003"]);
 
     // --ignore LAMBDA-001,LAMBDA-002 --ignore LAMBDA-003 -> 0 findings -> exit 0
-    let out_ignored = ccs_bin()
+    let out_ignored = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -109,7 +109,7 @@ fn test_advisory_non_blocking_by_default_and_blocking_in_strict() {
     let template_path = fixture_path("cfn/advisory-only-lambda.yaml");
 
     // Default `recommended` preset: surfaces LAMBDA-002 as advisory AND exits 0 (non-blocking)
-    let out_default = ccs_bin()
+    let out_default = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -132,7 +132,7 @@ fn test_advisory_non_blocking_by_default_and_blocking_in_strict() {
     assert_eq!(report["findings"][0]["rate_reduction_percent"], 20.0);
 
     // `--preset strict`: same advisory finding NOW blocks CI (exits 1)
-    let out_strict = ccs_bin()
+    let out_strict = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -158,7 +158,7 @@ fn test_graceful_errors_without_panics() {
     fs::write(&bad_yaml, "Resources:\n  Bad: [\nunclosed").unwrap();
 
     // Invalid YAML returns exit code 2 (parse/I/O error) with no Rust panic
-    let out = ccs_bin()
+    let out = cloud_cost_saver_bin()
         .args(["scan", "-t", bad_yaml.to_str().unwrap()])
         .output()
         .unwrap();
@@ -172,7 +172,7 @@ fn test_graceful_errors_without_panics() {
     assert!(stderr.contains("Error:"));
 
     // Nonexistent path returns exit code 2 with no Rust panic
-    let out_missing = ccs_bin()
+    let out_missing = cloud_cost_saver_bin()
         .args(["scan", "-t", "/nonexistent/path/template.yaml"])
         .output()
         .unwrap();
@@ -182,7 +182,7 @@ fn test_graceful_errors_without_panics() {
     assert!(stderr_missing.contains("Error:"));
 
     // CLI usage / unknown flag error returns exit code 2
-    let out_bad_flag = ccs_bin()
+    let out_bad_flag = cloud_cost_saver_bin()
         .args(["scan", "--not-a-real-flag"])
         .output()
         .unwrap();
@@ -190,11 +190,21 @@ fn test_graceful_errors_without_panics() {
 
     // --help and --version return exit code 0
     assert_eq!(
-        ccs_bin().arg("--help").output().unwrap().status.code(),
+        cloud_cost_saver_bin()
+            .arg("--help")
+            .output()
+            .unwrap()
+            .status
+            .code(),
         Some(0)
     );
     assert_eq!(
-        ccs_bin().arg("--version").output().unwrap().status.code(),
+        cloud_cost_saver_bin()
+            .arg("--version")
+            .output()
+            .unwrap()
+            .status
+            .code(),
         Some(0)
     );
 }

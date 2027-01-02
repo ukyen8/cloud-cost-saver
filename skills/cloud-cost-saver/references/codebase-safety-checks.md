@@ -1,4 +1,4 @@
-# Codebase Safety-Check Playbook (`cloud-cost-saver` / `ccs` Findings)
+# Codebase Safety-Check Playbook (`cloud-cost-saver` Findings)
 
 Consult the matching rule section below during **Step 3** of `cloud-cost-saver` to verify `finding.safety_checks` against application and IaC source code before recommending an automated patch.
 
@@ -60,7 +60,7 @@ Inspect the State Machine ASL definition (`*.asl.json`, `*.asl.yaml`, or CDK `sf
 
 ### `CW-003` — CloudWatch Logs `INFREQUENT_ACCESS` Class (50% off ingestion)
 `INFREQUENT_ACCESS` does **not** support real-time CloudWatch features or KMS customer-managed keys. Search the template and sibling stacks for references to the Log Group logical ID or name:
-- `AWS::Logs::MetricFilter` -> if present, classify **`KEEP / SUPPRESS`** (`# ccs-ignore: CW-003 -- uses MetricFilter`).
+- `AWS::Logs::MetricFilter` -> if present, classify **`KEEP / SUPPRESS`** (`# cloud-cost-saver-ignore: CW-003 -- uses MetricFilter`).
 - `AWS::Logs::SubscriptionFilter` (forwarding to Kinesis, Firehose, OpenSearch, Datadog/Splunk Lambda) -> if present, classify **`KEEP / SUPPRESS`**.
 - `KmsKeyId` on the `AWS::Logs::LogGroup` -> `INFREQUENT_ACCESS` rejects KMS CMKs; if KMS encryption is required, classify **`KEEP / SUPPRESS`**.
 - Data Protection policies (`DataProtectionPolicy`) or CloudWatch Anomaly Detectors / Live Tail operational runbooks -> if used, classify **`KEEP / SUPPRESS`**.

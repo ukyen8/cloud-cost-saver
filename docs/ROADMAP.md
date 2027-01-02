@@ -1,4 +1,4 @@
-# Cloud Cost Saver (`cloud-cost-saver` / `ccs`) — Product Backlog
+# Cloud Cost Saver (`cloud-cost-saver`) — Product Backlog
 
 Living backlog of upcoming features and stories.
 - Add, reprioritize, edit, or delete stories freely as priorities evolve.
@@ -25,11 +25,11 @@ Living backlog of upcoming features and stories.
 - Include `.pre-commit-hooks.yaml` at the repository root for drop-in `pre-commit` adoption in SAM/CloudFormation repos, plus a copy-paste `AGENTS.md` / `CLAUDE.md` rule snippet in `README.md`.
 
 ### Story: CDK-Stable Brownfield Baseline, PR Delta Mode & `--min-savings` Gate
-- Support `--baseline .ccs-baseline.json` and `--write-baseline .ccs-baseline.json` fingerprinted on CDK-stable `(environment, cdk_path || resource_id, rule_code)` tuples (never unstable `cdk.out` JSON line numbers) so brownfield repos only fail CI on *newly introduced* avoidable costs.
+- Support `--baseline .cloud-cost-saver-baseline.json` and `--write-baseline .cloud-cost-saver-baseline.json` fingerprinted on CDK-stable `(environment, cdk_path || resource_id, rule_code)` tuples (never unstable `cdk.out` JSON line numbers) so brownfield repos only fail CI on *newly introduced* avoidable costs.
 - Support `--diff-base <base-report.json>` for zero-file PR base-vs-head cost-savings delta comparisons and `--min-savings <USD>` so teams can gate CI only when avoidable monthly waste exceeds a dollar threshold.
 
-### Story: Optional `.ccs.toml` with `prod` / `non-prod` & Stack Overrides
-- Auto-load an optional `.ccs.toml` keeping 95% of repos zero-config while supporting split environment thresholds (`log_retention_days_prod`, `log_retention_days_non_prod`, `preset`, `usage_tier`, `min_savings_usd`, `required_tags`, `ignore`) and optional `[[overrides]]` (`files = ["*Legacy*"]`, `ignore = [...]`) for multi-stack monorepos.
+### Story: Optional `.cloud-cost-saver.toml` with `prod` / `non-prod` & Stack Overrides
+- Auto-load an optional `.cloud-cost-saver.toml` keeping 95% of repos zero-config while supporting split environment thresholds (`log_retention_days_prod`, `log_retention_days_non_prod`, `preset`, `usage_tier`, `min_savings_usd`, `required_tags`, `ignore`) and optional `[[overrides]]` (`files = ["*Legacy*"]`, `ignore = [...]`) for multi-stack monorepos.
 
 ### Story: GitHub Action, Zero-Noise Sticky PR Delta Comments & SARIF
 - Ship `action.yml` + `--format github` + `--format sarif` (`2.1.0` for GitHub Code Scanning).

@@ -1,4 +1,4 @@
-# Cloud Cost Saver (`cloud-cost-saver` / `ccs`)
+# Cloud Cost Saver (`cloud-cost-saver`)
 
 A fast, offline Rust FinOps CLI for **AWS CloudFormation**, **AWS SAM**, and synthesized **AWS CDK (`cdk.out/`)** templates that quantifies monthly **`$/mo`** and **`%` unit-rate** cloud savings with actionable IaC fixes.
 
@@ -6,10 +6,10 @@ A fast, offline Rust FinOps CLI for **AWS CloudFormation**, **AWS SAM**, and syn
 
 ## Features
 
-- **Zero-Config `cloud-cost-saver scan` (`ccs scan` alias)**: Run `cloud-cost-saver scan` (or `ccs scan`) with zero flags—automatically discovers `cdk.out/*.template.json` first, or `template.yaml`/`template.yml` + `./samconfig.toml` in your working directory, with multi-stack CDK cross-stack awareness.
+- **Zero-Config `cloud-cost-saver scan` **: Run `cloud-cost-saver scan` with zero flags—automatically discovers `cdk.out/*.template.json` first, or `template.yaml`/`template.yml` + `./samconfig.toml` in your working directory, with multi-stack CDK cross-stack awareness.
 - **Auto `prod` vs `non-prod` Environment Intelligence**: Infers `non-prod` (`dev`, `qa`, `uat`, `staging`, `test`, `sandbox`) vs `prod` (`prod`, `prd`, `live`) from `samconfig.toml`, `-e`, CDK stack names, and template parameters—catching non-prod NAT Gateways, VPC Flow Logs, CloudFront `PriceClass_All`, WAFv2 WebACLs, multi-shard/`ON_DEMAND` Kinesis streams, Fargate On-Demand (`FARGATE_SPOT`), Multi-AZ RDS/ElastiCache/OpenSearch, EFS provisioned throughput, Aurora idle ACUs, redundant ALBs, API cache clusters, and PITR without noisy false positives on production stacks.
 - **41 FinOps Rules Across `Drop-In` & `Advisory` Tiers**: Surfaces all 40 direct cost-saving rules out of the box. Zero-brainer **Drop-In Wins** fail CI by default (`exit 1`), while precondition-dependent **Architecture Advisories** (`arm64` Lambda/Fargate, Graviton RDS/cache/search, Step Functions `EXPRESS`, `FARGATE_SPOT`, `EventSourceMapping` batch/filtering, `INFREQUENT_ACCESS` logs, `REST` -> `HTTP API`, single-service KMS CMKs, static Secrets Manager secrets) appear in reports without blocking CI unless `--preset strict` is passed.
-- **Offline `rules` & `explain <RULE-ID>` Catalog + CDK Authoring Source Mapping**: Inspect pricing formulas, `prod` vs `non-prod` behavior, safety preconditions, YAML diffs, and CDK hints offline via `cloud-cost-saver rules` and `cloud-cost-saver explain <RULE-ID>`. Automatically maps synthesized CDK findings back to authoring TypeScript/Python construct files (`lib/*.ts:line`, `infra/*.py:line`) when `cdk.out/tree.json`, `manifest.json`, or `aws:cdk:metadata` traces are present, and warns on stale/unused `# ccs-ignore` directives.
+- **Offline `rules` & `explain <RULE-ID>` Catalog + CDK Authoring Source Mapping**: Inspect pricing formulas, `prod` vs `non-prod` behavior, safety preconditions, YAML diffs, and CDK hints offline via `cloud-cost-saver rules` and `cloud-cost-saver explain <RULE-ID>`. Automatically maps synthesized CDK findings back to authoring TypeScript/Python construct files (`lib/*.ts:line`, `infra/*.py:line`) when `cdk.out/tree.json`, `manifest.json`, or `aws:cdk:metadata` traces are present, and warns on stale/unused `# cloud-cost-saver-ignore` directives.
 - **Codebase-Aware AI Agent Skill (`skills/cloud-cost-saver`)**: Install via `npx skills add ukyen8/cloud-cost-saver` in Claude Code, Antigravity, Cursor, or Codex—bootstraps a collision-safe, SHA-256-verified prebuilt `cloud-cost-saver` binary automatically (no Rust toolchain required), verifies `safety_checks` against your `Dockerfile`/`package.json`/`Cargo.toml`/ASL/CDK source, and patches CDK constructs or `template.yaml` on approval.
 - **Quantified Savings & Transparent Pricing Provenance**: Executive Savings Summary rolls up deterministic fixed `$/mo` savings, transparent AWS unit-rate `%` deltas, optional `--usage-tier <low|medium|high>` monthly estimates, pricing provenance (`pricing_region: "us-east-1"`, `pricing_model: "on-demand-730h"`, `pricing_updated_at`), safety preconditions, before/after YAML diffs, and AWS CDK construct hints across Text, JSON (`schema_version: "1.0"`), and interactive HTML reports.
 - **Battle-Tested at Scale**: Benchmarked across [20 public AWS SAM, CloudFormation, and CDK repositories (1,276 templates)](docs/benchmarks/public-repo-benchmark.md) in **2.40 seconds** (`1.88 ms/template`) with **0 crashes**.
@@ -36,7 +36,7 @@ Download the latest binary for your operating system (`darwin-arm64`, `darwin-am
 git clone https://github.com/ukyen8/cloud-cost-saver.git
 cd cloud-cost-saver
 cargo build --release
-# Builds primary binary `target/release/cloud-cost-saver` and alias `target/release/ccs`
+# Builds binary `target/release/cloud-cost-saver`
 ```
 
 ## Usage
@@ -107,15 +107,17 @@ cloud-cost-saver scan -t cdk.out/ --usage-tier high --format json --no-fail
 
 ## Inline & CDK Suppressions
 
-Stale or unknown `# ccs-ignore` directives that no longer match any active finding emit a non-blocking `Warning: Unused ccs-ignore directive ...` on `stderr` so inline suppressions never rot silently.
+Stale or unknown `# cloud-cost-saver-ignore` directives that no longer match any active finding emit a non-blocking `Warning: Unused suppression directive ...` on `stderr` so inline suppressions never rot silently.
+
+> The short forms `# ccs-ignore:`, `# ccs-ignore-file:`, and `addMetadata('ccs', ...)` are accepted as aliases.
 
 ### YAML Inline Comments
 
 ```yaml
-# ccs-ignore-file: CW-003
+# cloud-cost-saver-ignore-file: CW-003
 
 Resources:
-  # ccs-ignore: LAMBDA-002 -- native x86 binary dependency
+  # cloud-cost-saver-ignore: LAMBDA-002 -- native x86 binary dependency
   LegacyFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -125,7 +127,7 @@ Resources:
 ### AWS CDK / CloudFormation Metadata
 
 ```ts
-(fn.node.defaultChild as cdk.CfnResource).addMetadata('ccs', {
+(fn.node.defaultChild as cdk.CfnResource).addMetadata('cloud-cost-saver', {
   ignore: [{ id: 'LAMBDA-002', reason: 'Requires x86_64 native dependency' }],
 });
 ```

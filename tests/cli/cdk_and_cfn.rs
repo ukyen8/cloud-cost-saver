@@ -1,4 +1,4 @@
-use crate::common::{ccs_bin, copy_fixture, fixture_path};
+use crate::common::{cloud_cost_saver_bin, copy_fixture, fixture_path};
 use serde_json::Value;
 use std::fs;
 use tempfile::TempDir;
@@ -26,7 +26,7 @@ fn test_cdk_out_multi_stack_scan_and_cdk_paths() {
         &cdk_out.join("WorkerStack.template.json"),
     );
 
-    let output = ccs_bin()
+    let output = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -88,7 +88,7 @@ fn test_cdk_out_multi_stack_scan_and_cdk_paths() {
 fn test_lambda_001_explicit_log_group_and_lambda_003_tag_formats() {
     let template_path = fixture_path("cfn/lambda-log-groups-and-tags.yaml");
 
-    let out = ccs_bin()
+    let out = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -127,7 +127,7 @@ fn test_lambda_004_007_and_generalized_intrinsics_with_samconfig() {
     let template_path = fixture_path("sam/multi-env-intrinsics.yaml");
     let samconfig_path = fixture_path("sam/samconfig-dev-prod.toml");
 
-    let out = ccs_bin()
+    let out = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -186,7 +186,7 @@ fn test_real_world_cfn_rules_tags_language_extensions_rain_and_dir_resilience() 
     let valid_fixture = fixture_path("cfn/language-extensions-and-rain.yaml");
 
     // 1. Single-file scan succeeds cleanly without serde flatten tagged-enum crash
-    let single_out = ccs_bin()
+    let single_out = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",
@@ -228,7 +228,7 @@ fn test_real_world_cfn_rules_tags_language_extensions_rain_and_dir_resilience() 
     )
     .unwrap();
 
-    let dir_out = ccs_bin()
+    let dir_out = cloud_cost_saver_bin()
         .args([
             "scan",
             "-t",

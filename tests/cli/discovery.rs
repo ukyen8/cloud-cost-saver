@@ -1,4 +1,4 @@
-use crate::common::{ccs_bin, copy_fixture};
+use crate::common::{cloud_cost_saver_bin, copy_fixture};
 use serde_json::Value;
 use std::fs;
 use tempfile::TempDir;
@@ -8,7 +8,7 @@ fn test_zero_config_auto_discovery_cdk_priority_and_sam_fallback() {
     let dir = TempDir::new().unwrap();
 
     // 1. Empty directory fails gracefully with guidance
-    let out_empty = ccs_bin()
+    let out_empty = cloud_cost_saver_bin()
         .current_dir(dir.path())
         .args(["scan"])
         .output()
@@ -17,7 +17,7 @@ fn test_zero_config_auto_discovery_cdk_priority_and_sam_fallback() {
     let stderr = String::from_utf8_lossy(&out_empty.stderr);
     assert!(stderr.contains("checked 'cdk.out/*.template.json'"));
 
-    // 2. Stage template.yaml + samconfig.toml -> `ccs scan` auto-discovers both
+    // 2. Stage template.yaml + samconfig.toml -> `cloud-cost-saver scan` auto-discovers both
     copy_fixture(
         "sam/apigw-stage-cache.yaml",
         &dir.path().join("template.yaml"),
@@ -27,7 +27,7 @@ fn test_zero_config_auto_discovery_cdk_priority_and_sam_fallback() {
         &dir.path().join("samconfig.toml"),
     );
 
-    let out_sam = ccs_bin()
+    let out_sam = cloud_cost_saver_bin()
         .current_dir(dir.path())
         .args(["scan", "--format", "json", "--no-fail"])
         .output()
@@ -46,7 +46,7 @@ fn test_zero_config_auto_discovery_cdk_priority_and_sam_fallback() {
     assert_eq!(sam_findings[0]["environment_tier"], "non-prod");
     assert_eq!(sam_findings[0]["fixed_monthly_savings_usd"], 14.6);
 
-    // 3. Add cdk.out/*.template.json -> `ccs scan` prioritizes cdk.out over template.yaml
+    // 3. Add cdk.out/*.template.json -> `cloud-cost-saver scan` prioritizes cdk.out over template.yaml
     let cdk_out = dir.path().join("cdk.out");
     fs::create_dir_all(&cdk_out).unwrap();
     copy_fixture(
@@ -58,7 +58,7 @@ fn test_zero_config_auto_discovery_cdk_priority_and_sam_fallback() {
         &cdk_out.join("Networking-Prod.template.json"),
     );
 
-    let out_cdk = ccs_bin()
+    let out_cdk = cloud_cost_saver_bin()
         .current_dir(dir.path())
         .args(["scan", "--format", "json", "--no-fail"])
         .output()

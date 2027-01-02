@@ -56,7 +56,8 @@ impl SuppressionMap {
 
             if trimmed.starts_with('#') {
                 let comment_body = trimmed.trim_start_matches('#').trim();
-                if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore-file:") {
+                if let Some(rules) = parse_ignore_directive_any(comment_body, IGNORE_FILE_PREFIXES)
+                {
                     for code in rules {
                         let dir = SuppressionDirective {
                             comment_line: line_num,
@@ -65,7 +66,9 @@ impl SuppressionMap {
                         map.record_declared(&dir);
                         map.file_suppressions.push(dir);
                     }
-                } else if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore:") {
+                } else if let Some(rules) =
+                    parse_ignore_directive_any(comment_body, IGNORE_LINE_PREFIXES)
+                {
                     for code in rules {
                         let dir = SuppressionDirective {
                             comment_line: line_num,
@@ -88,7 +91,8 @@ impl SuppressionMap {
 
             // Check for trailing inline comment outside quotes
             if let Some(comment_body) = extract_trailing_comment(line) {
-                if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore-file:") {
+                if let Some(rules) = parse_ignore_directive_any(comment_body, IGNORE_FILE_PREFIXES)
+                {
                     for code in rules {
                         let dir = SuppressionDirective {
                             comment_line: line_num,
@@ -97,7 +101,9 @@ impl SuppressionMap {
                         map.record_declared(&dir);
                         map.file_suppressions.push(dir);
                     }
-                } else if let Some(rules) = parse_ignore_directive(comment_body, "ccs-ignore:") {
+                } else if let Some(rules) =
+                    parse_ignore_directive_any(comment_body, IGNORE_LINE_PREFIXES)
+                {
                     let mut dirs = Vec::with_capacity(rules.len());
                     for code in rules {
                         let dir = SuppressionDirective {
@@ -192,6 +198,16 @@ fn extract_trailing_comment(line: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Accepted inline suppression comment prefixes (`cloud-cost-saver-ignore:` is canonical; `ccs-ignore:` is the short form).
+const IGNORE_LINE_PREFIXES: &[&str] = &["cloud-cost-saver-ignore:", "ccs-ignore:"];
+const IGNORE_FILE_PREFIXES: &[&str] = &["cloud-cost-saver-ignore-file:", "ccs-ignore-file:"];
+
+fn parse_ignore_directive_any(comment: &str, prefixes: &[&str]) -> Option<Vec<String>> {
+    prefixes
+        .iter()
+        .find_map(|prefix| parse_ignore_directive(comment, prefix))
 }
 
 fn parse_ignore_directive(comment: &str, prefix: &str) -> Option<Vec<String>> {

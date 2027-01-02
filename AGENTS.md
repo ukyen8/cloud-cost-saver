@@ -1,4 +1,4 @@
-# AGENTS.md — `ccs` Engineering Guidelines
+# AGENTS.md — `cloud-cost-saver` Engineering Guidelines
 
 ## 1. Core Principles
 

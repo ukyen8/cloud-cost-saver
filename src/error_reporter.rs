@@ -448,9 +448,7 @@ impl ErrorReporter {
         let summary = self.build_executive_summary();
         let mut out = String::new();
 
-        out.push_str(
-            "=== Cloud Cost Saver (cloud-cost-saver / ccs) — Executive Savings Summary ===\n",
-        );
+        out.push_str("=== Cloud Cost Saver — Executive Savings Summary ===\n");
         out.push_str(&format!(
             "Pricing Provenance: region={} | model={} | updated={}\n",
             PRICING_REGION, PRICING_MODEL, PRICING_UPDATED_AT

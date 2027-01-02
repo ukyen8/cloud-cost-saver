@@ -1,6 +1,6 @@
 #[cfg(unix)]
 mod unix_tests {
-    use crate::common::{ccs_bin, cloud_cost_saver_bin, cloud_cost_saver_bin_path, fixture_path};
+    use crate::common::{cloud_cost_saver_bin, cloud_cost_saver_bin_path, fixture_path};
     use serde_json::Value;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -13,27 +13,18 @@ mod unix_tests {
             .join("skills")
             .join("cloud-cost-saver")
             .join("scripts")
-            .join("run-ccs.sh")
+            .join("run-cloud-cost-saver.sh")
     }
 
     #[test]
-    fn test_dual_binary_identity_version_and_help() {
+    fn test_binary_identity_version() {
         let primary_ver = cloud_cost_saver_bin().arg("--version").output().unwrap();
         assert!(primary_ver.status.success());
         let primary_str = String::from_utf8_lossy(&primary_ver.stdout);
         assert!(
             primary_str.contains("cloud-cost-saver"),
-            "Primary binary --version must identify as cloud-cost-saver, got: {}",
+            "--version must identify as cloud-cost-saver, got: {}",
             primary_str
-        );
-
-        let alias_ver = ccs_bin().arg("--version").output().unwrap();
-        assert!(alias_ver.status.success());
-        let alias_str = String::from_utf8_lossy(&alias_ver.stdout);
-        assert!(
-            alias_str.contains("cloud-cost-saver"),
-            "Alias ccs --version must also identify as cloud-cost-saver, got: {}",
-            alias_str
         );
     }
 
@@ -92,11 +83,11 @@ mod unix_tests {
                 "json",
                 "--no-fail",
             ])
-            .env("CCS_SKIP_PATH_LOOKUP", "1")
-            .env("CCS_CACHE_DIR", &cache_dir)
-            .env("CCS_VERSION", "v0.7.0")
-            .env("CCS_DOWNLOAD_BASE_URL", &base_url)
-            .env("CCS_REQUIRE_SHA256", "1")
+            .env("CLOUD_COST_SAVER_SKIP_PATH_LOOKUP", "1")
+            .env("CLOUD_COST_SAVER_CACHE_DIR", &cache_dir)
+            .env("CLOUD_COST_SAVER_VERSION", "v0.7.0")
+            .env("CLOUD_COST_SAVER_DOWNLOAD_BASE_URL", &base_url)
+            .env("CLOUD_COST_SAVER_REQUIRE_SHA256", "1")
             .output()
             .unwrap();
 
@@ -124,10 +115,10 @@ mod unix_tests {
                 "json",
                 "--no-fail",
             ])
-            .env("CCS_SKIP_PATH_LOOKUP", "1")
-            .env("CCS_CACHE_DIR", &cache_dir)
-            .env("CCS_VERSION", "v0.7.0")
-            .env("CCS_DOWNLOAD_BASE_URL", &base_url)
+            .env("CLOUD_COST_SAVER_SKIP_PATH_LOOKUP", "1")
+            .env("CLOUD_COST_SAVER_CACHE_DIR", &cache_dir)
+            .env("CLOUD_COST_SAVER_VERSION", "v0.7.0")
+            .env("CLOUD_COST_SAVER_DOWNLOAD_BASE_URL", &base_url)
             .output()
             .unwrap();
         assert!(run_cached.status.success());
@@ -147,11 +138,11 @@ mod unix_tests {
         let run_tampered = Command::new("bash")
             .arg(&script)
             .args(["scan", "-t", template_path.to_str().unwrap()])
-            .env("CCS_SKIP_PATH_LOOKUP", "1")
-            .env("CCS_CACHE_DIR", &bad_cache)
-            .env("CCS_VERSION", "v0.7.0")
-            .env("CCS_DOWNLOAD_BASE_URL", &base_url)
-            .env("CCS_REQUIRE_SHA256", "1")
+            .env("CLOUD_COST_SAVER_SKIP_PATH_LOOKUP", "1")
+            .env("CLOUD_COST_SAVER_CACHE_DIR", &bad_cache)
+            .env("CLOUD_COST_SAVER_VERSION", "v0.7.0")
+            .env("CLOUD_COST_SAVER_DOWNLOAD_BASE_URL", &base_url)
+            .env("CLOUD_COST_SAVER_REQUIRE_SHA256", "1")
             .output()
             .unwrap();
 
@@ -167,10 +158,10 @@ mod unix_tests {
     #[test]
     fn test_skill_runner_rejects_colliding_ccs_on_path_and_prefers_cloud_cost_saver() {
         let dir = TempDir::new().unwrap();
-        // Copy run-ccs.sh outside REPO_ROOT so local target/ fallback cannot mask PATH behavior
+        // Copy run-cloud-cost-saver.sh outside REPO_ROOT so local target/ fallback cannot mask PATH behavior
         let isolated_skill_dir = dir.path().join("installed_skill/scripts");
         fs::create_dir_all(&isolated_skill_dir).unwrap();
-        let isolated_script = isolated_skill_dir.join("run-ccs.sh");
+        let isolated_script = isolated_skill_dir.join("run-cloud-cost-saver.sh");
         fs::copy(skill_runner_path(), &isolated_script).unwrap();
         fs::set_permissions(&isolated_script, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -206,7 +197,7 @@ mod unix_tests {
         let colliding_path = format!("{}:{}", fake_bin_dir.display(), sys_path);
         let template_path = fixture_path("cfn/simple-s3-bucket.yaml");
 
-        // 1. With colliding `ccs` first on PATH, run-ccs.sh skips it and bootstraps real cloud-cost-saver
+        // 1. With colliding `ccs` first on PATH, run-cloud-cost-saver.sh skips it and bootstraps real cloud-cost-saver
         let out_fallback = Command::new("bash")
             .arg(&isolated_script)
             .args([
@@ -218,10 +209,10 @@ mod unix_tests {
                 "--no-fail",
             ])
             .env("PATH", &colliding_path)
-            .env("CCS_CACHE_DIR", &cache_dir)
-            .env("CCS_VERSION", "v0.7.0")
+            .env("CLOUD_COST_SAVER_CACHE_DIR", &cache_dir)
+            .env("CLOUD_COST_SAVER_VERSION", "v0.7.0")
             .env(
-                "CCS_DOWNLOAD_BASE_URL",
+                "CLOUD_COST_SAVER_DOWNLOAD_BASE_URL",
                 format!("file://{}", release_dir.display()),
             )
             .output()
@@ -257,8 +248,8 @@ mod unix_tests {
                 "--no-fail",
             ])
             .env("PATH", &colliding_path)
-            .env("CCS_CACHE_DIR", &empty_cache)
-            .env("CCS_DOWNLOAD_BASE_URL", "file:///nonexistent")
+            .env("CLOUD_COST_SAVER_CACHE_DIR", &empty_cache)
+            .env("CLOUD_COST_SAVER_DOWNLOAD_BASE_URL", "file:///nonexistent")
             .output()
             .unwrap();
         assert!(out_prefer_primary.status.success());

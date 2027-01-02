@@ -905,16 +905,21 @@ pub(crate) fn extract_metadata_suppressions(metadata: &serde_yaml::Value) -> Has
         return out;
     };
 
-    // Form 1: Metadata: { ccs: { ignore: [...] } }
-    if let Some(ccs_val) = map.get(serde_yaml::Value::String("ccs".to_string())) {
-        if let Some(ignore_val) = ccs_val.get("ignore") {
+    // Form 1: Metadata: { cloud-cost-saver | ccs: { ignore: [...] } }
+    for key in ["cloud-cost-saver", "ccs"] {
+        if let Some(ignore_val) = map
+            .get(serde_yaml::Value::String(key.to_string()))
+            .and_then(|v| v.get("ignore"))
+        {
             collect_suppression_values(ignore_val, &mut out);
         }
     }
 
-    // Form 2: Metadata: { "ccs:ignore": [...] }
-    if let Some(ignore_val) = map.get(serde_yaml::Value::String("ccs:ignore".to_string())) {
-        collect_suppression_values(ignore_val, &mut out);
+    // Form 2: Metadata: { "cloud-cost-saver:ignore" | "ccs:ignore": [...] }
+    for key in ["cloud-cost-saver:ignore", "ccs:ignore"] {
+        if let Some(ignore_val) = map.get(serde_yaml::Value::String(key.to_string())) {
+            collect_suppression_values(ignore_val, &mut out);
+        }
     }
 
     out

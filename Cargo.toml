@@ -9,10 +9,6 @@ description = "Fast, offline AWS CloudFormation, SAM, and CDK FinOps cost optimi
 name = "cloud-cost-saver"
 path = "src/main.rs"
 
-[[bin]]
-name = "ccs"
-path = "src/bin/ccs.rs"
-
 [dependencies]
 clap = { version = "4.5.21", features = ["derive"] }
 marked-yaml = "0.7.1"

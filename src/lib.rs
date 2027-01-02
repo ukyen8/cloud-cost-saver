@@ -391,7 +391,7 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         return ExitCode::from(EXIT_ERROR);
     }
 
-    // Warn on stale / unused `# ccs-ignore` directives across all scanned environments
+    // Warn on stale / unused inline ignore directives across all scanned environments
     for (file_path, declared) in &declared_suppressions_by_file {
         let unused = error_reporter.finalize_unused_suppressions(
             file_path,
@@ -400,7 +400,7 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         );
         for item in unused {
             eprintln!(
-                "Warning: Unused ccs-ignore directive '{}' at {}:{} ({})",
+                "Warning: Unused suppression directive '{}' at {}:{} ({})",
                 item.code, item.file, item.line, item.reason
             );
         }
