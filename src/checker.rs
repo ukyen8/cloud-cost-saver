@@ -5,12 +5,19 @@ use crate::parsers::LineMarker;
 use crate::rules::aws;
 use strum::IntoEnumIterator;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ScanContext {
+    pub workspace_has_gateway_endpoint: bool,
+    pub prior_non_prod_albs: usize,
+}
+
 pub(crate) struct Checker<'a, L: LineMarker + 'a> {
     config: &'a Config,
     error_reporter: &'a mut ErrorReporter,
     cloudformation: &'a CloudFormation,
     line_marker: &'a L,
     env_tier: EnvTier,
+    scan_context: ScanContext,
 }
 
 impl<'a, L: LineMarker + 'a> Checker<'a, L> {
@@ -20,6 +27,7 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
         cloudformation: &'a CloudFormation,
         line_marker: &'a L,
         env_tier: EnvTier,
+        scan_context: ScanContext,
     ) -> Checker<'a, L> {
         Checker {
             config,
@@ -27,6 +35,7 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
             cloudformation,
             line_marker,
             env_tier,
+            scan_context,
         }
     }
 
@@ -88,6 +97,7 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                         self.cloudformation,
                         self.error_reporter,
                         self.line_marker,
+                        self.scan_context.workspace_has_gateway_endpoint,
                     );
                 }
                 RuleType::LAMBDA_009 => {
@@ -130,6 +140,46 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
                         self.error_reporter,
                         self.line_marker,
                         self.env_tier,
+                    );
+                }
+                RuleType::VPC_003 => {
+                    aws::vpc::check_avoidable_public_ipv4(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                    );
+                }
+                RuleType::ECS_001 => {
+                    aws::ecs::check_fargate_graviton_architecture(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                    );
+                }
+                RuleType::ECS_002 => {
+                    aws::ecs::check_non_prod_fargate_spot(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                    );
+                }
+                RuleType::CACHE_001 => {
+                    aws::cache::check_cache_and_search(
+                        self.cloudformation,
+                        rule_config,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                    );
+                }
+                RuleType::ELB_001 => {
+                    aws::elb::check_load_balancers(
+                        self.cloudformation,
+                        self.error_reporter,
+                        self.line_marker,
+                        self.env_tier,
+                        self.scan_context.prior_non_prod_albs,
                     );
                 }
                 RuleType::RDS_001 => {
@@ -214,7 +264,7 @@ impl<'a, L: LineMarker + 'a> Checker<'a, L> {
 
 #[cfg(test)]
 mod tests_cfn {
-    use crate::checker::Checker;
+    use crate::checker::{Checker, ScanContext};
     use crate::error_reporter::ErrorReporter;
     use crate::parsers::cfn::{parse_cloudformation, CloudFormation};
     use crate::parsers::config::{
@@ -305,6 +355,7 @@ mod tests_cfn {
                 &self.cloudformation,
                 &self.line_marker,
                 EnvTier::Prod,
+                ScanContext::default(),
             );
             checker.run_checks();
         }

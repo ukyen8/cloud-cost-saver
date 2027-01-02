@@ -1,7 +1,17 @@
 [package]
-name = "ccs"
-version = "0.6.0"
+name = "cloud-cost-saver"
+version = "0.7.0"
 edition = "2021"
+default-run = "cloud-cost-saver"
+description = "Fast, offline AWS CloudFormation, SAM, and CDK FinOps cost optimizer"
+
+[[bin]]
+name = "cloud-cost-saver"
+path = "src/main.rs"
+
+[[bin]]
+name = "ccs"
+path = "src/bin/ccs.rs"
 
 [dependencies]
 clap = { version = "4.5.21", features = ["derive"] }

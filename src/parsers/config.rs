@@ -80,6 +80,11 @@ pub enum RuleType {
     CW_003,
     VPC_001,
     VPC_002,
+    VPC_003,
+    ECS_001,
+    ECS_002,
+    CACHE_001,
+    ELB_001,
     RDS_001,
     RDS_002,
     DDB_001,
@@ -293,6 +298,8 @@ impl RuleConfig {
                 | RuleType::LAMBDA_009
                 | RuleType::CW_002
                 | RuleType::VPC_001
+                | RuleType::VPC_003
+                | RuleType::CACHE_001
                 | RuleType::RDS_001
                 | RuleType::RDS_002
                 | RuleType::DDB_001
@@ -333,6 +340,9 @@ impl RuleConfig {
                 | RuleType::LAMBDA_008
                 | RuleType::CW_003
                 | RuleType::VPC_002
+                | RuleType::ECS_001
+                | RuleType::ECS_002
+                | RuleType::ELB_001
                 | RuleType::DDB_002
                 | RuleType::APIGW_001
                 | RuleType::SEC_001 => RuleTypeConfig {
@@ -393,6 +403,11 @@ mod tests {
         assert!(cfn.enabled(RuleType::CW_003));
         assert!(cfn.enabled(RuleType::VPC_001));
         assert!(cfn.enabled(RuleType::VPC_002));
+        assert!(cfn.enabled(RuleType::VPC_003));
+        assert!(cfn.enabled(RuleType::ECS_001));
+        assert!(cfn.enabled(RuleType::ECS_002));
+        assert!(cfn.enabled(RuleType::CACHE_001));
+        assert!(cfn.enabled(RuleType::ELB_001));
         assert!(cfn.enabled(RuleType::RDS_001));
         assert!(cfn.enabled(RuleType::RDS_002));
         assert!(cfn.enabled(RuleType::DDB_001));
@@ -435,6 +450,10 @@ mod tests {
         assert_eq!("LAMBDA-002".parse::<RuleType>(), Ok(RuleType::LAMBDA_002));
         assert_eq!("vpc-001".parse::<RuleType>(), Ok(RuleType::VPC_001));
         assert_eq!("APIGW_001".parse::<RuleType>(), Ok(RuleType::APIGW_001));
+        assert_eq!("ecs-001".parse::<RuleType>(), Ok(RuleType::ECS_001));
+        assert_eq!("CACHE-001".parse::<RuleType>(), Ok(RuleType::CACHE_001));
+        assert_eq!("elb-001".parse::<RuleType>(), Ok(RuleType::ELB_001));
+        assert_eq!("vpc-003".parse::<RuleType>(), Ok(RuleType::VPC_003));
         assert_eq!("sec-001".parse::<RuleType>(), Ok(RuleType::SEC_001));
         assert!("INVALID-999".parse::<RuleType>().is_err());
     }

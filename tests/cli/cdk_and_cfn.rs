@@ -250,3 +250,97 @@ fn test_real_world_cfn_rules_tags_language_extensions_rain_and_dir_resilience() 
     let dir_report: Value = serde_json::from_slice(&dir_out.stdout).unwrap();
     assert_eq!(dir_report["findings"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn test_cdk_multistack_imported_vpc_eliminates_lambda_008_false_positives() {
+    let dir = TempDir::new().unwrap();
+    let cdk_out = dir.path().join("cdk.out");
+    fs::create_dir_all(&cdk_out).unwrap();
+
+    // Stack 1: NetworkStack defines VPC + S3 Gateway Endpoint
+    fs::write(
+        cdk_out.join("NetworkStack.template.json"),
+        r#"{
+  "Resources": {
+    "Vpc8378EB38": {
+      "Type": "AWS::EC2::VPC",
+      "Metadata": { "aws:cdk:path": "NetworkStack/Vpc/Resource" },
+      "Properties": { "CidrBlock": "10.0.0.0/16" }
+    },
+    "VpcS3Endpoint4A36": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Metadata": { "aws:cdk:path": "NetworkStack/Vpc/S3Endpoint/Resource" },
+      "Properties": {
+        "VpcId": { "Ref": "Vpc8378EB38" },
+        "VpcEndpointType": "Gateway",
+        "ServiceName": "com.amazonaws.us-east-1.s3"
+      }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+
+    // Stack 2: AppStack imports VPC subnets via Fn::ImportValue and attaches a compliant arm64 Lambda with LogGroup
+    fs::write(
+        cdk_out.join("AppStack.template.json"),
+        r#"{
+  "Resources": {
+    "OrdersLogs1234": {
+      "Type": "AWS::Logs::LogGroup",
+      "Metadata": { "aws:cdk:path": "AppStack/OrdersLogs/Resource" },
+      "Properties": {
+        "LogGroupName": "/aws/lambda/orders-fn",
+        "LogGroupClass": "INFREQUENT_ACCESS",
+        "RetentionInDays": 14
+      }
+    },
+    "OrdersFn5678": {
+      "Type": "AWS::Lambda::Function",
+      "Metadata": { "aws:cdk:path": "AppStack/OrdersFn/Resource" },
+      "Properties": {
+        "FunctionName": "orders-fn",
+        "Architectures": ["arm64"],
+        "VpcConfig": {
+          "SubnetIds": [{ "Fn::ImportValue": "NetworkStack:ExportsOutputRefSubnet1" }],
+          "SecurityGroupIds": [{ "Fn::ImportValue": "NetworkStack:ExportsOutputFnGetAttSg" }]
+        }
+      }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+
+    // 1. Multi-stack cdk.out scan -> 0 LAMBDA-008 false positives
+    let multi_out = crate::common::cloud_cost_saver_bin()
+        .args([
+            "scan",
+            "-t",
+            cdk_out.to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert!(multi_out.status.success());
+    let multi_report: Value = serde_json::from_slice(&multi_out.stdout).unwrap();
+    assert_eq!(multi_report["findings"].as_array().unwrap().len(), 0);
+
+    // 2. Standalone scan of AppStack.template.json alone (e.g. Vpc.fromLookup in external repo) -> 0 LAMBDA-008 false positives
+    let single_app_out = crate::common::cloud_cost_saver_bin()
+        .args([
+            "scan",
+            "-t",
+            cdk_out.join("AppStack.template.json").to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-fail",
+        ])
+        .output()
+        .unwrap();
+    assert!(single_app_out.status.success());
+    let single_app_report: Value = serde_json::from_slice(&single_app_out.stdout).unwrap();
+    assert_eq!(single_app_report["findings"].as_array().unwrap().len(), 0);
+}

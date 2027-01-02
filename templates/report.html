@@ -312,6 +312,15 @@
         .env-container.active {
             display: block;
         }
+
+        .footer {
+            margin-top: 2.5rem;
+            padding-top: 1.25rem;
+            border-top: 1px solid var(--border-color);
+            text-align: center;
+            color: var(--subtext-color);
+            font-size: 0.84rem;
+        }
     </style>
 </head>
 
@@ -448,6 +457,10 @@
         {% endif %}
     </div>
     {% endfor %}
+
+    <footer class="footer">
+        Cloud Cost Saver (<code>cloud-cost-saver</code> v{{ tool_version }}) &bull; Pricing Provenance: region <code>{{ pricing_region }}</code> &bull; model <code>{{ pricing_model }}</code> &bull; snapshot <code>{{ pricing_updated_at }}</code>
+    </footer>
 
     <script>
         function showEnvironment(envName) {

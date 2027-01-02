@@ -33,11 +33,17 @@ impl ErrorDetail {
 }
 
 pub const JSON_SCHEMA_VERSION: &str = "1.0";
+pub const PRICING_REGION: &str = "us-east-1";
+pub const PRICING_MODEL: &str = "on-demand-730h";
+pub const PRICING_UPDATED_AT: &str = "2027-01";
 
 #[derive(Debug, Serialize)]
 pub struct JsonReport {
     pub schema_version: &'static str,
     pub tool_version: &'static str,
+    pub pricing_region: &'static str,
+    pub pricing_model: &'static str,
+    pub pricing_updated_at: &'static str,
     pub summary: JsonExecutiveSummary,
     pub findings: Vec<JsonFinding>,
 }
@@ -97,6 +103,10 @@ pub struct JsonFinding {
 #[template(path = "report.html")]
 struct ReportTemplate {
     generated_at: String,
+    tool_version: &'static str,
+    pricing_region: &'static str,
+    pricing_model: &'static str,
+    pricing_updated_at: &'static str,
     total_issues: usize,
     total_drop_in: usize,
     total_advisory: usize,
@@ -348,7 +358,13 @@ impl ErrorReporter {
         let summary = self.build_executive_summary();
         let mut out = String::new();
 
-        out.push_str("=== Cloud Cost Saver (ccs) — Executive Savings Summary ===\n");
+        out.push_str(
+            "=== Cloud Cost Saver (cloud-cost-saver / ccs) — Executive Savings Summary ===\n",
+        );
+        out.push_str(&format!(
+            "Pricing Provenance: region={} | model={} | updated={}\n",
+            PRICING_REGION, PRICING_MODEL, PRICING_UPDATED_AT
+        ));
         if summary.total_findings == 0 {
             out.push_str(&format!(
                 "No cost optimization findings across {} environment(s).\n",
@@ -521,6 +537,10 @@ impl ErrorReporter {
 
         let template = ReportTemplate {
             generated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            tool_version: env!("CARGO_PKG_VERSION"),
+            pricing_region: PRICING_REGION,
+            pricing_model: PRICING_MODEL,
+            pricing_updated_at: PRICING_UPDATED_AT,
             total_issues: summary.total_findings,
             total_drop_in: summary.drop_in_findings,
             total_advisory: summary.advisory_findings,
@@ -577,11 +597,14 @@ impl ErrorReporter {
         let report = JsonReport {
             schema_version: JSON_SCHEMA_VERSION,
             tool_version: env!("CARGO_PKG_VERSION"),
+            pricing_region: PRICING_REGION,
+            pricing_model: PRICING_MODEL,
+            pricing_updated_at: PRICING_UPDATED_AT,
             summary,
             findings,
         };
         serde_json::to_string_pretty(&report).unwrap_or_else(|_| {
-            "{\"schema_version\":\"1.0\",\"summary\":{},\"findings\":[]}".to_string()
+            "{\"schema_version\":\"1.0\",\"pricing_region\":\"us-east-1\",\"pricing_model\":\"on-demand-730h\",\"pricing_updated_at\":\"2027-01\",\"summary\":{},\"findings\":[]}".to_string()
         })
     }
 }

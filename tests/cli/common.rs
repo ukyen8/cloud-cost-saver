@@ -2,6 +2,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub fn cloud_cost_saver_bin_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_cloud-cost-saver"))
+}
+
+pub fn cloud_cost_saver_bin() -> Command {
+    Command::new(cloud_cost_saver_bin_path())
+}
+
 pub fn ccs_bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_ccs"))
 }

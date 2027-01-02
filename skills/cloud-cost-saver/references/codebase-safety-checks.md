@@ -1,6 +1,28 @@
-# Codebase Safety-Check Playbook (`ccs` Findings)
+# Codebase Safety-Check Playbook (`cloud-cost-saver` / `ccs` Findings)
 
 Consult the matching rule section below during **Step 3** of `cloud-cost-saver` to verify `finding.safety_checks` against application and IaC source code before recommending an automated patch.
+
+---
+
+## Containers, Cache & Search (`ECS-*`, `CACHE-001`)
+
+### `ECS-001` — Switch ECS Fargate TaskDefinition from `X86_64` to `ARM64` (~20% off compute)
+Inspect every container image referenced in `ContainerDefinitions` (`Dockerfile`, CI build workflows, CDK `ContainerImage.fromAsset` / `fromRegistry`):
+- **First-party `Dockerfile`s:** Check `FROM` base images (official `node`, `python`, `golang`, `rust`, `alpine`, `debian`, `amazonlinux:2023`, and `distroless` publish multi-arch `linux/arm64` manifests). Scan `RUN` commands for hardcoded `amd64` / `x86_64` binary `curl`/`wget` URLs or `apt` repos.
+- **CDK `DockerImageAsset` / CI builds:** In AWS CDK on Apple Silicon or x86 builders, set `platform: ecrAssets.Platform.LINUX_ARM64` alongside `runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX }` so `cdk synth` / `cdk deploy` builds the `arm64` image automatically. In GitHub Actions, check `docker/build-push-action` `platforms: linux/arm64` (or `linux/amd64,linux/arm64`).
+- **Sidecars:** Verify Datadog (`public.ecr.aws/datadog/agent`), Fluent Bit (`aws-for-fluent-bit`), Envoy, or OpenTelemetry (`aws-otel-collector`) image tags are multi-arch (avoid legacy `-amd64` pinned tags).
+
+### `ECS-002` — Non-Prod ECS Fargate On-Demand -> `FARGATE_SPOT` (~70% off compute)
+- Check application startup/shutdown code and `Dockerfile` `ENTRYPOINT` (`exec` form `["node", "server.js"]` rather than shell form so PID 1 receives `SIGTERM`).
+- Confirm the HTTP server / worker traps `SIGTERM` and drains in-flight requests within `StopTimeout` (default `30s`, configurable up to `120s` on `ContainerDefinition`) during 2-minute Spot interruption notices.
+- For shared `staging` stacks needing zero cold-interruption risk, recommend a mixed strategy: `{ capacityProvider: 'FARGATE', base: 1, weight: 0 }, { capacityProvider: 'FARGATE_SPOT', weight: 4 }`.
+
+### `CACHE-001` — Non-Prod ElastiCache / OpenSearch Single-Node & Graviton (`r7g` / `m7g` / `t4g`)
+- **Non-Prod Multi-AZ / Multi-Node (`drop-in`):**
+  - Always gate via `isProd` (`numCacheClusters: isProd ? 2 : 1`, `automaticFailoverEnabled: isProd`, `multiAzEnabled: isProd` for ElastiCache; `dataNodes: isProd ? 3 : 1`, `masterNodes: isProd ? 3 : 0`, `zoneAwareness: { enabled: isProd }` for OpenSearch) so production HA is preserved.
+  - For OpenSearch single-node dev domains, check application index creation scripts / mappings: set `index.number_of_replicas: 0` in non-prod so cluster health stays `green` instead of `yellow` with unassigned replica shards.
+- **Legacy x86 -> Graviton Node Families (`advisory`):**
+  - Check pinned `EngineVersion`: ElastiCache Graviton requires **Redis `>= 5.0.6`** (or Valkey) / **Memcached `>= 1.5.16`**; OpenSearch Graviton requires **OpenSearch `1.0+`** or **Elasticsearch `7.9+`**. If an older version is pinned, mark **`NEEDS APP EDIT`** to upgrade engine version alongside the node type.
 
 ---
 
@@ -31,12 +53,12 @@ Inspect the function's handler directory, build manifest, and layers:
 - If the function is idempotent and errors are transient without a DLQ, confirm with the user whether `MaximumRetryAttempts: 0` + DLQ or `MaximumRetryAttempts: 1` is preferred.
 
 ### `LAMBDA-008` — VPC-Attached Lambda Missing S3/DynamoDB Gateway Endpoint
-- Check whether `VpcConfig` imports a shared VPC (`Fn::ImportValue`, `ec2.Vpc.fromLookup`, `ssm.StringParameter`) managed in a separate networking repository/stack.
-- Check function code for `@aws-sdk/client-s3`, `@aws-sdk/client-dynamodb`, `boto3.client('s3')`, `boto3.resource('dynamodb')` calls. If the VPC lives in the same repo, adding `vpc.addGatewayEndpoint(...)` is **`SAFE`** ($0/hr, $0/GB). If the VPC is external and already provides Gateway Endpoints, classify **`KEEP / SUPPRESS`**.
+- `cloud-cost-saver` automatically skips `LAMBDA-008` when sibling `cdk.out/*.template.json` stacks define S3/DynamoDB Gateway Endpoints or when `VpcConfig` imports an external VPC.
+- When `LAMBDA-008` fires on a self-contained stack, check function code for S3/DynamoDB SDK calls (`@aws-sdk/client-s3`, `@aws-sdk/client-dynamodb`, `boto3`). Adding `vpc.addGatewayEndpoint(...)` is **`SAFE`** (`$0/hr`, `$0/GB`).
 
 ---
 
-## Networking (`VPC-*`)
+## Networking & Load Balancers (`VPC-*`, `ELB-001`)
 
 ### `VPC-001` — NAT Gateways in Non-Prod (`natGateways: 0`) or Multi-AZ NAT in Prod (`natGateways: 1`)
 - **Non-Prod (`drop-in`):** Check what runs inside private subnets (`Lambda`, `ECS Fargate`, `RDS`).
@@ -47,6 +69,16 @@ Inspect the function's handler directory, build manifest, and layers:
 
 ### `VPC-002` — Non-Prod Interface VPC Endpoints (`~$7.30/mo` per subnet/AZ)
 - Check whether non-prod private subnets have a NAT route or internet route if the Interface Endpoint is gated behind `isProd`. If `VPC-001` removes the NAT Gateway in non-prod, verify compute doesn't lose its only path to SQS/SecretsManager/ECR before removing the Interface Endpoint (or reduce `subnets` on the Interface Endpoint to 1 AZ in non-prod).
+
+### `VPC-003` — Unattached `AWS::EC2::EIP` & Avoidable Public IPv4 (`$3.65/mo` per IP)
+- **Unattached `AWS::EC2::EIP`:** Search the repository for references to the EIP logical ID, allocation ID, or static IP allowlists; if unused or left behind after removing a bastion/NAT, deleting it is **`SAFE`**.
+- **RDS `PubliclyAccessible: true`:** Check README/scripts (`Makefile`, `scripts/db-tunnel.sh`) to see if developers connect directly from laptops vs via a bastion/SSM Session Manager tunnel. Recommend `PubliclyAccessible: false` + private/isolated subnets (`SAFE` when all DB clients run inside the VPC or use SSM port-forwarding).
+
+### `ELB-001` — Classic Load Balancers (`$18.25/mo`) & Redundant Non-Prod ALBs (`~$16.43/mo`)
+- **Classic Load Balancer (`AWS::ElasticLoadBalancing::LoadBalancer`):** Inspect `Listeners`: HTTP/HTTPS listeners migrate cleanly to `AWS::ElasticLoadBalancingV2::LoadBalancer` (ALB); raw TCP/SSL Layer-4 listeners require a Network Load Balancer (`Type: network`).
+- **Redundant Non-Prod ALBs:**
+  - If an ALB fronts only Lambda (`TargetType: lambda`), verify callers don't depend on VPC-internal private ALB DNS before switching to API Gateway HTTP API (`apigwv2.HttpApi`) or Lambda Function URLs (`$0.00/mo` idle).
+  - If multiple CDK `ApplicationLoadBalancedFargateService` constructs create separate non-prod ALBs, refactor to share 1 imported `ApplicationListener` with distinct `hostHeaders` or `pathPatterns` `ApplicationListenerRule` priorities.
 
 ---
 

@@ -529,70 +529,97 @@ pub fn check_lambda_vpc_gateway_endpoints<L: LineMarker>(
     cloudformation: &CloudFormation,
     error_reporter: &mut ErrorReporter,
     line_marker: &L,
+    workspace_has_gateway_endpoint: bool,
 ) {
-    if let Some(resources) = &cloudformation.resources {
-        let mut vpc_lambda_found = false;
-        let mut violation_candidates = Vec::new();
+    if workspace_has_gateway_endpoint || cloudformation.has_s3_or_dynamodb_gateway_endpoint() {
+        return;
+    }
 
-        for (key, resource) in resources {
-            if let AWSResourceType::LambdaFunction | AWSResourceType::LambdaServerlessFunction =
-                &resource.type_
+    let Some(resources) = &cloudformation.resources else {
+        return;
+    };
+
+    let defines_local_vpc = cloudformation.defines_local_vpc();
+    let is_cdk_stack = cloudformation.is_cdk_synthesized();
+
+    let mut violation_candidates = Vec::new();
+    for (key, resource) in resources {
+        if let AWSResourceType::LambdaFunction | AWSResourceType::LambdaServerlessFunction =
+            &resource.type_
+        {
+            if let Some(vpc_config) = resource
+                .properties
+                .as_ref()
+                .and_then(|p| p.get("VpcConfig"))
             {
-                if let Some(properties) = &resource.properties {
-                    if properties.contains_key("VpcConfig") {
-                        vpc_lambda_found = true;
-                        violation_candidates.push(key);
-                    }
+                // Skip multi-stack / imported VPCs not defined in the current template:
+                // 1. Synthesized CDK stacks that do not define `AWS::EC2::VPC` / `Subnet` locally
+                //    imported their VPC (`Vpc.fromLookup`, `Vpc.fromVpcAttributes`, or cross-stack `props.vpc`).
+                // 2. CloudFormation / SAM templates whose `VpcConfig` imports external subnets via
+                //    `Fn::ImportValue`, `{{resolve:ssm:...}}`, or template `Parameters` without a local VPC.
+                if !defines_local_vpc
+                    && (is_cdk_stack
+                        || resource.cdk_path.is_some()
+                        || vpc_config_imports_external_vpc(vpc_config, cloudformation))
+                {
+                    continue;
                 }
+                violation_candidates.push(key);
             }
         }
+    }
 
-        if !vpc_lambda_found {
-            return;
+    for key in violation_candidates {
+        report_violation(
+            cloudformation,
+            error_reporter,
+            line_marker,
+            Box::new(LambdaViolation::NoVPCGatewayEndpoint),
+            key,
+            &[key, "Properties", "VpcConfig"],
+        );
+    }
+}
+
+fn vpc_config_imports_external_vpc(
+    vpc_config: &serde_yaml::Value,
+    cloudformation: &CloudFormation,
+) -> bool {
+    if contains_import_value(vpc_config) {
+        return true;
+    }
+
+    let mut texts = Vec::new();
+    let mut refs = Vec::new();
+    collect_text_and_refs(vpc_config, &mut texts, &mut refs);
+
+    if texts
+        .iter()
+        .any(|t| t.contains("{{resolve:ssm") || t.trim().starts_with('/'))
+    {
+        return true;
+    }
+
+    if let Some(params) = &cloudformation.parameters {
+        if refs.iter().any(|r| params.contains_key(r)) {
+            return true;
         }
+    }
 
-        let mut endpoints_found = false;
-        for resource in resources.values() {
-            if let AWSResourceType::EC2VPCEndpoint = &resource.type_ {
-                if let Some(properties) = &resource.properties {
-                    let type_ = properties
-                        .get("VpcEndpointType")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Gateway");
+    false
+}
 
-                    if !type_.eq_ignore_ascii_case("Gateway") {
-                        continue;
-                    }
-
-                    if let Some(service_name_val) = properties.get("ServiceName") {
-                        let mut texts = Vec::new();
-                        let mut refs = Vec::new();
-                        collect_text_and_refs(service_name_val, &mut texts, &mut refs);
-                        let is_s3_or_ddb = texts.iter().any(|t| {
-                            let lower = t.to_ascii_lowercase();
-                            lower.contains("s3") || lower.contains("dynamodb")
-                        });
-                        if is_s3_or_ddb {
-                            endpoints_found = true;
-                            break;
-                        }
-                    }
-                }
-            }
+fn contains_import_value(value: &serde_yaml::Value) -> bool {
+    if let Some((intrinsic, inner)) = crate::parsers::cfn::extract_intrinsic(value) {
+        if intrinsic == "Fn::ImportValue" {
+            return true;
         }
-
-        if !endpoints_found {
-            for key in violation_candidates {
-                report_violation(
-                    cloudformation,
-                    error_reporter,
-                    line_marker,
-                    Box::new(LambdaViolation::NoVPCGatewayEndpoint),
-                    key,
-                    &[key, "Properties", "VpcConfig"],
-                );
-            }
-        }
+        return contains_import_value(inner);
+    }
+    match value {
+        serde_yaml::Value::Sequence(seq) => seq.iter().any(contains_import_value),
+        serde_yaml::Value::Mapping(map) => map.values().any(contains_import_value),
+        _ => false,
     }
 }
 
@@ -669,5 +696,130 @@ pub fn check_lambda_provisioned_concurrency_autoscaling<L: LineMarker>(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parsers::cfn::parse_cloudformation_str;
+    use crate::parsers::YamlLineMarker;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(
+        // Single-stack VPC + Lambda without Gateway Endpoints -> flagged (1)
+        r#"
+Resources:
+  AppVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+  WorkerFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      VpcConfig:
+        SubnetIds: [sub-1]
+"#,
+        "template.yaml",
+        false,
+        1
+    )]
+    #[case(
+        // Sibling CDK stack already defines S3/DynamoDB Gateway Endpoint -> 0 false positives
+        r#"
+Resources:
+  AppVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+  WorkerFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      VpcConfig:
+        SubnetIds: [sub-1]
+"#,
+        "AppStack.template.yaml",
+        true,
+        0
+    )]
+    #[case(
+        // CDK AppStack importing external VPC (no AWS::EC2::VPC in stack) -> 0 false positives
+        r#"{
+  "Resources": {
+    "ImportedVpcFn1234": {
+      "Type": "AWS::Lambda::Function",
+      "Metadata": { "aws:cdk:path": "AppStack/ImportedVpcFn/Resource" },
+      "Properties": {
+        "Handler": "index.handler",
+        "VpcConfig": {
+          "SubnetIds": ["subnet-from-lookup-1", "subnet-from-lookup-2"],
+          "SecurityGroupIds": ["sg-from-lookup"]
+        }
+      }
+    }
+  }
+}"#,
+        "AppStack.template.json",
+        false,
+        0
+    )]
+    #[case(
+        // CloudFormation stack importing subnets via Fn::ImportValue -> 0 false positives
+        r#"
+Resources:
+  CrossStackFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      VpcConfig:
+        SubnetIds:
+          - !ImportValue NetworkStack-PrivateSubnet1
+        SecurityGroupIds:
+          - !ImportValue NetworkStack-AppSg
+"#,
+        "app.yaml",
+        false,
+        0
+    )]
+    #[case(
+        // CloudFormation stack importing subnets via external Parameter -> 0 false positives
+        r#"
+Parameters:
+  SharedSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+Resources:
+  ParamVpcFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      VpcConfig:
+        SubnetIds: !Ref SharedSubnets
+"#,
+        "app.yaml",
+        false,
+        0
+    )]
+    fn test_lambda_008_multistack_and_imported_vpc(
+        #[case] source: &str,
+        #[case] file_name: &str,
+        #[case] workspace_has_gateway_endpoint: bool,
+        #[case] expected_count: usize,
+    ) {
+        let is_json = file_name.ends_with(".json");
+        let mut cfn = parse_cloudformation_str(source, file_name).unwrap();
+        cfn.resolve_parameters(None, "default");
+        let lm = YamlLineMarker::from_source(source, is_json);
+        let mut reporter = ErrorReporter::new(file_name);
+
+        check_lambda_vpc_gateway_endpoints(
+            &cfn,
+            &mut reporter,
+            &lm,
+            workspace_has_gateway_endpoint,
+        );
+        assert_eq!(reporter.len(), expected_count);
     }
 }

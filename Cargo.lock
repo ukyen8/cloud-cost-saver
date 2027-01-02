@@ -173,26 +173,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ccs"
-version = "0.6.0"
-dependencies = [
- "askama",
- "chrono",
- "clap",
- "indexmap",
- "marked-yaml",
- "regex",
- "rstest",
- "serde",
- "serde_json",
- "serde_yaml",
- "strum",
- "strum_macros",
- "tempfile",
- "toml",
-]
-
-[[package]]
 name = "cfg-if"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -250,6 +230,26 @@ name = "clap_lex"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afb84c814227b90d6895e01398aee0d8033c00e7466aca416fb6a8e0eb19d8a7"
+
+[[package]]
+name = "cloud-cost-saver"
+version = "0.7.0"
+dependencies = [
+ "askama",
+ "chrono",
+ "clap",
+ "indexmap",
+ "marked-yaml",
+ "regex",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "strum",
+ "strum_macros",
+ "tempfile",
+ "toml",
+]
 
 [[package]]
 name = "colorchoice"

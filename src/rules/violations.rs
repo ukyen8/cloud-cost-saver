@@ -573,7 +573,7 @@ impl Violation for CloudWatchViolation {
 }
 
 // ============================================================================
-// Networking Rules (VPC-001, VPC-002)
+// Networking Rules (VPC-001 .. VPC-003)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq)]
@@ -588,6 +588,8 @@ pub enum VpcViolation {
         subnet_count: usize,
         service: String,
     },
+    UnattachedEip,
+    PubliclyAccessibleRds,
 }
 
 impl Violation for VpcViolation {
@@ -597,6 +599,7 @@ impl Violation for VpcViolation {
                 "VPC-001".to_string()
             }
             Self::NonProdInterfaceEndpoint { .. } => "VPC-002".to_string(),
+            Self::UnattachedEip | Self::PubliclyAccessibleRds => "VPC-003".to_string(),
         }
     }
 
@@ -605,6 +608,8 @@ impl Violation for VpcViolation {
             Self::NonProdNatGateway { .. } => "Non-Prod NAT Gateway Fixed Hourly Cost",
             Self::ProdMultiAzNatGateway { .. } => "Multi-AZ NAT Gateway Right-Sizing",
             Self::NonProdInterfaceEndpoint { .. } => "Non-Prod Interface VPC Endpoint Sprawl",
+            Self::UnattachedEip => "Unattached Elastic IP (Public IPv4 Charge)",
+            Self::PubliclyAccessibleRds => "RDS Public IPv4 Address Enabled",
         }
     }
 
@@ -630,12 +635,22 @@ impl Violation for VpcViolation {
                 subnet_count,
                 (*subnet_count as f64) * 7.30
             ),
+            Self::UnattachedEip => {
+                "AWS::EC2::EIP is not attached to any EC2 instance, ENI, NAT Gateway, or EIPAssociation in this template, incurring $3.65/mo ($0.005/hr) in AWS Public IPv4 charges."
+                    .to_string()
+            }
+            Self::PubliclyAccessibleRds => {
+                "RDS instance sets PubliclyAccessible: true, allocating a public IPv4 address billed at $3.65/mo ($0.005/hr) and exposing the database endpoint outside private subnets."
+                    .to_string()
+            }
         }
     }
 
     fn confidence_tier(&self) -> ConfidenceTier {
         match self {
-            Self::NonProdNatGateway { .. } => ConfidenceTier::DropIn,
+            Self::NonProdNatGateway { .. } | Self::UnattachedEip | Self::PubliclyAccessibleRds => {
+                ConfidenceTier::DropIn
+            }
             Self::ProdMultiAzNatGateway { .. } | Self::NonProdInterfaceEndpoint { .. } => {
                 ConfidenceTier::Advisory
             }
@@ -650,6 +665,15 @@ impl Violation for VpcViolation {
             Self::NonProdInterfaceEndpoint { subnet_count, .. } => {
                 Some(round_cents((*subnet_count as f64) * 7.30))
             }
+            // $0.005/hr * 730 hrs = $3.65/mo per Public IPv4 address
+            Self::UnattachedEip | Self::PubliclyAccessibleRds => Some(3.65),
+        }
+    }
+
+    fn rate_reduction_percent(&self) -> Option<f64> {
+        match self {
+            Self::UnattachedEip | Self::PubliclyAccessibleRds => Some(100.0),
+            _ => None,
         }
     }
 
@@ -663,6 +687,9 @@ impl Violation for VpcViolation {
             }
             Self::NonProdInterfaceEndpoint { .. } => {
                 Some("$0.01/hr per ENI + $0.01/GB".to_string())
+            }
+            Self::UnattachedEip | Self::PubliclyAccessibleRds => {
+                Some("$0.005/hr Public IPv4 eliminated".to_string())
             }
         }
     }
@@ -678,6 +705,10 @@ impl Violation for VpcViolation {
                 subnet_count,
                 (*subnet_count as f64) * 7.30
             ),
+            Self::UnattachedEip | Self::PubliclyAccessibleRds => {
+                "AWS Public IPv4 Address pricing charges $0.005/hr ($3.65/mo for 730 hrs) for every allocated public IPv4 address, including both in-use public endpoints and unattached Elastic IPs."
+                    .to_string()
+            }
         }
     }
 
@@ -691,6 +722,12 @@ impl Violation for VpcViolation {
             ],
             Self::NonProdInterfaceEndpoint { .. } => vec![
                 "Verify private subnets have an alternative route to AWS APIs in non-prod (or gate Interface Endpoints behind an IsProd condition).".to_string(),
+            ],
+            Self::UnattachedEip => vec![
+                "Confirm no external DNS A-record, allowlist, or out-of-band script associates this Elastic IP dynamically outside CloudFormation.".to_string(),
+            ],
+            Self::PubliclyAccessibleRds => vec![
+                "Confirm no external developer clients or third-party BI tools connect directly to the RDS public endpoint outside the VPC (use SSM Session Manager port-forwarding instead).".to_string(),
             ],
         }
     }
@@ -714,6 +751,18 @@ impl Violation for VpcViolation {
                 before_yaml: "InterfaceEndpoint:\n  Type: AWS::EC2::VPCEndpoint\n  Properties:\n    VpcEndpointType: Interface\n    SubnetIds: [!Ref Sub1, !Ref Sub2]".to_string(),
                 after_yaml: "InterfaceEndpoint:\n  Type: AWS::EC2::VPCEndpoint\n  Condition: IsProd\n  Properties:\n    VpcEndpointType: Interface\n    SubnetIds: [!Ref Sub1, !Ref Sub2]".to_string(),
                 cdk_hint: "if (props.isProd) { vpc.addInterfaceEndpoint('Endpoint', { ... }); }".to_string(),
+            },
+            Self::UnattachedEip => Remediation {
+                summary: "Remove the unattached AWS::EC2::EIP resource (or gate it behind the same Condition as its target instance/gateway).".to_string(),
+                before_yaml: "UnusedEip:\n  Type: AWS::EC2::EIP\n  Properties:\n    Domain: vpc".to_string(),
+                after_yaml: "# Remove unattached AWS::EC2::EIP to save $3.65/mo ($0.005/hr)".to_string(),
+                cdk_hint: "// Delete unused ec2.CfnEIP construct or associate it via ec2.CfnEIPAssociation".to_string(),
+            },
+            Self::PubliclyAccessibleRds => Remediation {
+                summary: "Set PubliclyAccessible: false and place the RDS instance in private/isolated subnets.".to_string(),
+                before_yaml: "Properties:\n  PubliclyAccessible: true".to_string(),
+                after_yaml: "Properties:\n  PubliclyAccessible: false".to_string(),
+                cdk_hint: "new rds.DatabaseInstance(this, 'Db', { ..., publiclyAccessible: false, vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED } })".to_string(),
             },
         }
     }
@@ -1431,6 +1480,576 @@ impl Violation for SecretsViolation {
             before_yaml: "ApiKeySecret:\n  Type: AWS::SecretsManager::Secret\n  Properties:\n    Name: /app/api-key".to_string(),
             after_yaml: "ApiKeyParam:\n  Type: AWS::SSM::Parameter\n  Properties:\n    Name: /app/api-key\n    Type: String # (or manage KMS SecureString out-of-band / via custom resource)".to_string(),
             cdk_hint: "ssm.StringParameter.fromSecureStringParameterAttributes(this, 'ApiKey', { parameterName: '/app/api-key' })".to_string(),
+        }
+    }
+}
+
+// ============================================================================
+// Container, Cache/Search & Load Balancer Rules (ECS-001, ECS-002, CACHE-001, ELB-001)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EcsViolation {
+    FargateArm64Architecture {
+        vcpu: Option<f64>,
+        memory_gb: Option<f64>,
+    },
+    NonProdFargateSpot {
+        desired_count: u64,
+        fixed_savings: Option<f64>,
+    },
+}
+
+impl EcsViolation {
+    fn per_task_arm64_monthly_delta(&self) -> Option<f64> {
+        if let Self::FargateArm64Architecture {
+            vcpu: Some(cpu),
+            memory_gb: Some(gb),
+        } = self
+        {
+            // us-east-1 Linux Fargate:
+            // X86_64: $0.04048/vCPU-hr + $0.004445/GB-hr
+            // ARM64:  $0.03238/vCPU-hr + $0.003560/GB-hr
+            let hourly_delta = (*cpu * (0.04048 - 0.03238)) + (*gb * (0.004445 - 0.00356));
+            Some(round_cents(hourly_delta * 730.0))
+        } else {
+            None
+        }
+    }
+}
+
+impl Violation for EcsViolation {
+    fn code(&self) -> String {
+        match self {
+            Self::FargateArm64Architecture { .. } => "ECS-001".to_string(),
+            Self::NonProdFargateSpot { .. } => "ECS-002".to_string(),
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::FargateArm64Architecture { .. } => {
+                "ECS Fargate Graviton2 (ARM64) Task Architecture"
+            }
+            Self::NonProdFargateSpot { .. } => "Non-Prod ECS Fargate Spot Capacity Provider",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::FargateArm64Architecture { vcpu, memory_gb } => {
+                if let (Some(cpu), Some(gb), Some(per_task_usd)) =
+                    (vcpu, memory_gb, self.per_task_arm64_monthly_delta())
+                {
+                    format!(
+                        "ECS Fargate TaskDefinition ({} vCPU / {} GB) targets X86_64. Setting RuntimePlatform.CpuArchitecture to ARM64 (AWS Graviton2) cuts Fargate vCPU and memory rates by ~20% (~${:.2}/mo saved per 24/7 task).",
+                        cpu, gb, per_task_usd
+                    )
+                } else {
+                    "ECS Fargate TaskDefinition targets X86_64 (or omits RuntimePlatform.CpuArchitecture). Switching to ARM64 (AWS Graviton2) cuts Fargate vCPU and memory rates by ~20%."
+                        .to_string()
+                }
+            }
+            Self::NonProdFargateSpot {
+                desired_count,
+                fixed_savings,
+            } => match fixed_savings {
+                Some(usd) => format!(
+                    "Non-prod ECS Fargate service (DesiredCount: {}) uses On-Demand FARGATE compute instead of FARGATE_SPOT, missing up to ~70% off (~${:.2}/mo saved).",
+                    desired_count, usd
+                ),
+                None => format!(
+                    "Non-prod ECS Fargate service (DesiredCount: {}) uses On-Demand FARGATE compute instead of FARGATE_SPOT capacity provider (up to ~70% off container compute).",
+                    desired_count
+                ),
+            },
+        }
+    }
+
+    fn confidence_tier(&self) -> ConfidenceTier {
+        ConfidenceTier::Advisory
+    }
+
+    fn fixed_monthly_savings_usd(&self) -> Option<f64> {
+        match self {
+            Self::FargateArm64Architecture { .. } => None,
+            Self::NonProdFargateSpot { fixed_savings, .. } => *fixed_savings,
+        }
+    }
+
+    fn rate_reduction_percent(&self) -> Option<f64> {
+        match self {
+            Self::FargateArm64Architecture { .. } => Some(20.0),
+            Self::NonProdFargateSpot { .. } => Some(70.0),
+        }
+    }
+
+    fn unit_rate_delta(&self) -> Option<String> {
+        match self {
+            Self::FargateArm64Architecture { .. } => {
+                Some("$0.04048 -> $0.03238/vCPU-hr & $0.004445 -> $0.00356/GB-hr".to_string())
+            }
+            Self::NonProdFargateSpot { .. } => {
+                Some("On-Demand FARGATE -> FARGATE_SPOT (~70% off)".to_string())
+            }
+        }
+    }
+
+    fn usage_tier_estimates(&self) -> Option<UsageTierEstimates> {
+        match self {
+            Self::FargateArm64Architecture { .. } => {
+                let per_task = self.per_task_arm64_monthly_delta().unwrap_or(7.20);
+                Some(UsageTierEstimates::new(
+                    round_cents(per_task),
+                    round_cents(per_task * 2.0),
+                    round_cents(per_task * 8.0),
+                ))
+            }
+            Self::NonProdFargateSpot {
+                fixed_savings: None,
+                desired_count,
+            } => {
+                let count = (*desired_count).max(1) as f64;
+                // Reference 0.5 vCPU / 1 GB ($18.02/mo * 70% = $12.61/mo) across Low/Med/High task sizes
+                Some(UsageTierEstimates::new(
+                    round_cents(6.31 * count),
+                    round_cents(12.61 * count),
+                    round_cents(50.45 * count),
+                ))
+            }
+            Self::NonProdFargateSpot {
+                fixed_savings: Some(_),
+                ..
+            } => None,
+        }
+    }
+
+    fn pricing_explanation(&self) -> String {
+        match self {
+            Self::FargateArm64Architecture { .. } => {
+                "AWS Fargate Linux ARM64 (Graviton2) bills $0.03238/vCPU-hr and $0.00356/GB-hr in us-east-1 vs $0.04048/vCPU-hr and $0.004445/GB-hr on X86_64 (~20% lower)."
+                    .to_string()
+            }
+            Self::NonProdFargateSpot { .. } => {
+                "AWS Fargate Spot runs interruptible spare ECS capacity at up to ~70% off On-Demand Fargate vCPU-hr and GB-hr rates, ideal for dev, QA, and staging services."
+                    .to_string()
+            }
+        }
+    }
+
+    fn safety_checks(&self) -> Vec<String> {
+        match self {
+            Self::FargateArm64Architecture { .. } => vec![
+                "Verify Dockerfile base images and compiled binaries build for linux/arm64 (or multi-arch manifest via docker buildx) without x86-only native dependencies.".to_string(),
+                "Confirm sidecar container images (e.g., Datadog, Fluent Bit, OpenTelemetry) publish arm64 tags.".to_string(),
+            ],
+            Self::NonProdFargateSpot { .. } => vec![
+                "Ensure application containers trap SIGTERM for graceful connection draining within StopTimeout (30-120s) upon 2-minute Fargate Spot interruption notices.".to_string(),
+                "If uninterrupted baseline availability is needed in shared staging, mix base: 1 on FARGATE with weight: 4 on FARGATE_SPOT.".to_string(),
+            ],
+        }
+    }
+
+    fn remediation(&self) -> Remediation {
+        match self {
+            Self::FargateArm64Architecture { .. } => Remediation {
+                summary: "Set RuntimePlatform.CpuArchitecture to ARM64 (OperatingSystemFamily: LINUX).".to_string(),
+                before_yaml: "Properties:\n  RequiresCompatibilities: [FARGATE]\n  Cpu: \"512\"\n  Memory: \"1024\"".to_string(),
+                after_yaml: "Properties:\n  RequiresCompatibilities: [FARGATE]\n  Cpu: \"512\"\n  Memory: \"1024\"\n  RuntimePlatform:\n    CpuArchitecture: ARM64\n    OperatingSystemFamily: LINUX".to_string(),
+                cdk_hint: "new ecs.FargateTaskDefinition(this, 'TaskDef', { ..., runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX } })".to_string(),
+            },
+            Self::NonProdFargateSpot { .. } => Remediation {
+                summary: "Replace LaunchType: FARGATE with a CapacityProviderStrategy using FARGATE_SPOT in non-prod.".to_string(),
+                before_yaml: "Properties:\n  LaunchType: FARGATE\n  DesiredCount: 2".to_string(),
+                after_yaml: "Properties:\n  CapacityProviderStrategy:\n    - CapacityProvider: FARGATE_SPOT\n      Weight: 1\n  DesiredCount: 2".to_string(),
+                cdk_hint: "new ecs.FargateService(this, 'Svc', { ..., capacityProviderStrategies: [{ capacityProvider: isProd ? 'FARGATE' : 'FARGATE_SPOT', weight: 1 }] })".to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CacheSearchViolation {
+    NonProdElastiCacheMultiNode {
+        total_nodes: u64,
+        redundant_nodes: u64,
+        node_type: Option<String>,
+        fixed_savings: Option<f64>,
+    },
+    NonProdOpenSearchMultiNode {
+        data_nodes: u64,
+        master_nodes: u64,
+        instance_type: Option<String>,
+        fixed_savings: Option<f64>,
+    },
+    LegacyX86NodeFamily {
+        service_label: &'static str,
+        current_type: String,
+        target_type: String,
+        rate_cut_pct: f64,
+        fixed_savings: Option<f64>,
+    },
+}
+
+impl Violation for CacheSearchViolation {
+    fn code(&self) -> String {
+        "CACHE-001".to_string()
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::NonProdElastiCacheMultiNode { .. } => {
+                "Non-Prod ElastiCache Multi-AZ / Multi-Replica Topology"
+            }
+            Self::NonProdOpenSearchMultiNode { .. } => {
+                "Non-Prod OpenSearch Multi-Node / Dedicated Master Topology"
+            }
+            Self::LegacyX86NodeFamily { .. } => "Cache / OpenSearch Graviton Node Family Upgrade",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::NonProdElastiCacheMultiNode {
+                total_nodes,
+                redundant_nodes,
+                node_type,
+                fixed_savings,
+            } => {
+                let type_label = node_type.as_deref().unwrap_or("cache nodes");
+                match fixed_savings {
+                    Some(usd) => format!(
+                        "Non-prod ElastiCache cluster provisions {} nodes ({}) with Multi-AZ/replicas. Collapsing to 1 single-AZ node eliminates {} node(s) (~${:.2}/mo saved).",
+                        total_nodes, type_label, redundant_nodes, usd
+                    ),
+                    None => format!(
+                        "Non-prod ElastiCache cluster provisions {} nodes ({}) with Multi-AZ/replicas. Collapsing to 1 single-AZ node eliminates {} node(s) ({:.0}% off).",
+                        total_nodes,
+                        type_label,
+                        redundant_nodes,
+                        ((*redundant_nodes as f64) / (*total_nodes as f64).max(1.0)) * 100.0
+                    ),
+                }
+            }
+            Self::NonProdOpenSearchMultiNode {
+                data_nodes,
+                master_nodes,
+                instance_type,
+                fixed_savings,
+            } => {
+                let type_label = instance_type.as_deref().unwrap_or("search nodes");
+                match fixed_savings {
+                    Some(usd) => format!(
+                        "Non-prod OpenSearch domain provisions {} data node(s) and {} dedicated master node(s) ({}). Right-sizing to a 1-node single-AZ dev domain saves ~${:.2}/mo.",
+                        data_nodes, master_nodes, type_label, usd
+                    ),
+                    None => format!(
+                        "Non-prod OpenSearch domain provisions {} data node(s) and {} dedicated master node(s) ({}). Right-sizing to a 1-node single-AZ dev domain cuts cluster cost by 50%+.",
+                        data_nodes, master_nodes, type_label
+                    ),
+                }
+            }
+            Self::LegacyX86NodeFamily {
+                service_label,
+                current_type,
+                target_type,
+                rate_cut_pct,
+                fixed_savings,
+            } => match fixed_savings {
+                Some(usd) => format!(
+                    "{} uses legacy x86 node type '{}'. Migrating to Graviton '{}' cuts hourly node rates by ~{:.1}% (~${:.2}/mo saved).",
+                    service_label, current_type, target_type, rate_cut_pct, usd
+                ),
+                None => format!(
+                    "{} uses legacy x86 node type '{}'. Migrating to Graviton '{}' cuts hourly node rates by ~{:.1}% with higher price-performance.",
+                    service_label, current_type, target_type, rate_cut_pct
+                ),
+            },
+        }
+    }
+
+    fn confidence_tier(&self) -> ConfidenceTier {
+        match self {
+            Self::NonProdElastiCacheMultiNode { .. } | Self::NonProdOpenSearchMultiNode { .. } => {
+                ConfidenceTier::DropIn
+            }
+            Self::LegacyX86NodeFamily { .. } => ConfidenceTier::Advisory,
+        }
+    }
+
+    fn fixed_monthly_savings_usd(&self) -> Option<f64> {
+        match self {
+            Self::NonProdElastiCacheMultiNode { fixed_savings, .. }
+            | Self::NonProdOpenSearchMultiNode { fixed_savings, .. }
+            | Self::LegacyX86NodeFamily { fixed_savings, .. } => *fixed_savings,
+        }
+    }
+
+    fn rate_reduction_percent(&self) -> Option<f64> {
+        match self {
+            Self::NonProdElastiCacheMultiNode {
+                total_nodes,
+                redundant_nodes,
+                ..
+            } => Some(round_cents(
+                ((*redundant_nodes as f64) / (*total_nodes as f64).max(1.0)) * 100.0,
+            )),
+            Self::NonProdOpenSearchMultiNode {
+                data_nodes,
+                master_nodes,
+                ..
+            } => {
+                let total = (*data_nodes + *master_nodes).max(2) as f64;
+                Some(round_cents(((total - 1.0) / total) * 100.0))
+            }
+            Self::LegacyX86NodeFamily { rate_cut_pct, .. } => Some(*rate_cut_pct),
+        }
+    }
+
+    fn unit_rate_delta(&self) -> Option<String> {
+        match self {
+            Self::NonProdElastiCacheMultiNode { total_nodes, .. } => {
+                Some(format!("{} -> 1 cache node in non-prod", total_nodes))
+            }
+            Self::NonProdOpenSearchMultiNode {
+                data_nodes,
+                master_nodes,
+                ..
+            } => Some(format!(
+                "{} data + {} master -> 1 dev search node",
+                data_nodes, master_nodes
+            )),
+            Self::LegacyX86NodeFamily {
+                current_type,
+                target_type,
+                ..
+            } => Some(format!("{} -> {}", current_type, target_type)),
+        }
+    }
+
+    fn usage_tier_estimates(&self) -> Option<UsageTierEstimates> {
+        match self {
+            Self::NonProdElastiCacheMultiNode {
+                fixed_savings: None,
+                ..
+            } => Some(UsageTierEstimates::new(12.00, 50.00, 180.00)),
+            Self::NonProdOpenSearchMultiNode {
+                fixed_savings: None,
+                ..
+            } => Some(UsageTierEstimates::new(26.00, 100.00, 350.00)),
+            Self::LegacyX86NodeFamily {
+                fixed_savings: None,
+                ..
+            } => Some(UsageTierEstimates::new(5.00, 20.00, 80.00)),
+            _ => None,
+        }
+    }
+
+    fn pricing_explanation(&self) -> String {
+        match self {
+            Self::NonProdElastiCacheMultiNode { .. } => {
+                "ElastiCache bills each primary and replica node per hour 24/7 (730 hrs/mo). Running a single primary node without Multi-AZ failover replicas cuts non-prod cluster spend by 50-67%+."
+                    .to_string()
+            }
+            Self::NonProdOpenSearchMultiNode { .. } => {
+                "OpenSearch bills full 24/7 hourly instance charges for every data node and every dedicated master node (typically 3x masters). A single-node domain without dedicated masters eliminates 50-80%+ of non-prod spend."
+                    .to_string()
+            }
+            Self::LegacyX86NodeFamily {
+                service_label,
+                current_type,
+                target_type,
+                rate_cut_pct,
+                ..
+            } => format!(
+                "AWS Graviton {} instances ('{}') are priced ~{:.1}% lower per hour in us-east-1 than legacy x86 '{}' instances.",
+                service_label, target_type, rate_cut_pct, current_type
+            ),
+        }
+    }
+
+    fn safety_checks(&self) -> Vec<String> {
+        match self {
+            Self::NonProdElastiCacheMultiNode { .. } => vec![
+                "Single-node non-prod caches flush ephemeral in-memory keys during maintenance or node replacement; keep Multi-AZ enabled for production via IsProd.".to_string(),
+            ],
+            Self::NonProdOpenSearchMultiNode { .. } => vec![
+                "Ensure dev/staging index templates set number_of_replicas: 0 so single-node OpenSearch domains stay in green cluster health.".to_string(),
+            ],
+            Self::LegacyX86NodeFamily { .. } => vec![
+                "Verify the configured Redis/Valkey/Memcached or OpenSearch engine version supports Graviton node families (Redis >= 5.0.6, Memcached >= 1.5.16, OpenSearch >= 1.0 / Elasticsearch >= 7.9).".to_string(),
+            ],
+        }
+    }
+
+    fn remediation(&self) -> Remediation {
+        match self {
+            Self::NonProdElastiCacheMultiNode { .. } => Remediation {
+                summary: "Disable AutomaticFailoverEnabled / MultiAZEnabled and use 1 cache node (0 replicas) in non-prod.".to_string(),
+                before_yaml: "Properties:\n  AutomaticFailoverEnabled: true\n  MultiAZEnabled: true\n  NumCacheClusters: 2".to_string(),
+                after_yaml: "Properties:\n  AutomaticFailoverEnabled: !If [IsProd, true, false]\n  MultiAZEnabled: !If [IsProd, true, false]\n  NumCacheClusters: !If [IsProd, 2, 1]".to_string(),
+                cdk_hint: "new elasticache.CfnReplicationGroup(this, 'Cache', { ..., automaticFailoverEnabled: isProd, multiAzEnabled: isProd, numCacheClusters: isProd ? 2 : 1 })".to_string(),
+            },
+            Self::NonProdOpenSearchMultiNode { .. } => Remediation {
+                summary: "Use InstanceCount: 1 with ZoneAwarenessEnabled: false and DedicatedMasterEnabled: false in non-prod.".to_string(),
+                before_yaml: "ClusterConfig:\n  InstanceCount: 3\n  ZoneAwarenessEnabled: true\n  DedicatedMasterEnabled: true\n  DedicatedMasterCount: 3".to_string(),
+                after_yaml: "ClusterConfig:\n  InstanceCount: !If [IsProd, 3, 1]\n  ZoneAwarenessEnabled: !If [IsProd, true, false]\n  DedicatedMasterEnabled: !If [IsProd, true, false]".to_string(),
+                cdk_hint: "new opensearch.Domain(this, 'Search', { ..., capacity: { dataNodes: isProd ? 3 : 1, masterNodes: isProd ? 3 : 0 }, zoneAwareness: { enabled: isProd } })".to_string(),
+            },
+            Self::LegacyX86NodeFamily {
+                current_type,
+                target_type,
+                ..
+            } => Remediation {
+                summary: format!("Upgrade node type from '{}' to Graviton '{}'.", current_type, target_type),
+                before_yaml: format!("Properties:\n  NodeType: {}", current_type),
+                after_yaml: format!("Properties:\n  NodeType: {}", target_type),
+                cdk_hint: format!("cacheNodeType / dataNodeInstanceType: '{}'", target_type),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ElbViolation {
+    ClassicLoadBalancer { is_non_prod: bool },
+    RedundantNonProdAlb { lambda_only_targets: bool },
+}
+
+impl Violation for ElbViolation {
+    fn code(&self) -> String {
+        "ELB-001".to_string()
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::ClassicLoadBalancer { .. } => {
+                "Legacy Classic Load Balancer -> Shared ALB / HTTP API"
+            }
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: true,
+            } => "Non-Prod ALB Fronting Lambda Targets",
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: false,
+            } => "Redundant Per-Service Non-Prod Application Load Balancer",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::ClassicLoadBalancer { is_non_prod: true } => {
+                "Legacy Classic Load Balancer (AWS::ElasticLoadBalancing::LoadBalancer) in non-prod incurs an $18.25/mo ($0.025/hr) fixed floor and lacks host/path routing. Consolidate into a shared ALB or HTTP API."
+                    .to_string()
+            }
+            Self::ClassicLoadBalancer { is_non_prod: false } => {
+                "Legacy Classic Load Balancer (AWS::ElasticLoadBalancing::LoadBalancer) incurs an $18.25/mo ($0.025/hr) fixed floor vs $16.43/mo ($0.0225/hr) for an ALB (~$1.83/mo direct cut, or $18.25/mo per CLB consolidated via ALB host/path rules)."
+                    .to_string()
+            }
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: true,
+            } => {
+                "Non-prod Application Load Balancer fronts only Lambda target group(s), billing ~$16.43/mo ($0.0225/hr) fixed even at zero traffic vs $0.00/mo idle on API Gateway HTTP API or Lambda Function URLs."
+                    .to_string()
+            }
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: false,
+            } => {
+                "Redundant non-prod Application Load Balancer incurs ~$16.43/mo ($0.0225/hr) in fixed hourly charges. Sharing a single non-prod ALB via host/path ListenerRules eliminates ~$16.43/mo per extra ALB."
+                    .to_string()
+            }
+        }
+    }
+
+    fn confidence_tier(&self) -> ConfidenceTier {
+        ConfidenceTier::Advisory
+    }
+
+    fn fixed_monthly_savings_usd(&self) -> Option<f64> {
+        match self {
+            // CLB = $0.025/hr * 730 = $18.25/mo; ALB = $0.0225/hr * 730 = $16.425 ($16.43/mo); 1:1 delta = $1.83/mo
+            Self::ClassicLoadBalancer { is_non_prod: true } => Some(18.25),
+            Self::ClassicLoadBalancer { is_non_prod: false } => Some(1.83),
+            Self::RedundantNonProdAlb { .. } => Some(16.43),
+        }
+    }
+
+    fn rate_reduction_percent(&self) -> Option<f64> {
+        match self {
+            Self::ClassicLoadBalancer { is_non_prod: true } => Some(100.0),
+            Self::ClassicLoadBalancer { is_non_prod: false } => Some(10.0),
+            Self::RedundantNonProdAlb { .. } => Some(100.0),
+        }
+    }
+
+    fn unit_rate_delta(&self) -> Option<String> {
+        match self {
+            Self::ClassicLoadBalancer { is_non_prod: true } => {
+                Some("$0.025/hr CLB fixed floor eliminated".to_string())
+            }
+            Self::ClassicLoadBalancer { is_non_prod: false } => {
+                Some("$0.025/hr CLB -> $0.0225/hr shared ALB".to_string())
+            }
+            Self::RedundantNonProdAlb { .. } => {
+                Some("$0.0225/hr (~$16.43/mo) ALB floor eliminated".to_string())
+            }
+        }
+    }
+
+    fn pricing_explanation(&self) -> String {
+        match self {
+            Self::ClassicLoadBalancer { .. } => {
+                "Classic Load Balancers charge $0.025/hr ($18.25/mo for 730 hrs) plus $0.008/GB processed and cannot share host/path ListenerRules across services, whereas one ALB ($0.0225/hr = ~$16.43/mo) can route dozens of microservices."
+                    .to_string()
+            }
+            Self::RedundantNonProdAlb { .. } => {
+                "Each Application Load Balancer bills $0.0225/hr (~$16.43/mo for 730 hrs) before any LCU traffic charges. Consolidating non-prod services onto 1 shared ALB via host-header or path ListenerRules saves ~$16.43/mo per extra load balancer."
+                    .to_string()
+            }
+        }
+    }
+
+    fn safety_checks(&self) -> Vec<String> {
+        match self {
+            Self::ClassicLoadBalancer { .. } => vec![
+                "Verify whether the Classic Load Balancer uses raw TCP/SSL Layer-4 listeners (migrate those to Network Load Balancer; migrate HTTP/HTTPS listeners to Application Load Balancer).".to_string(),
+            ],
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: true,
+            } => vec![
+                "Confirm callers do not rely on ALB-specific multi-value header quirks or VPC-internal private ALB DNS before switching to HTTP API v2 or Lambda Function URL.".to_string(),
+            ],
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: false,
+            } => vec![
+                "Ensure consolidated non-prod services sit in the same VPC and assign distinct host-header (e.g., svc-a.dev.example.com) or path-prefix ListenerRule priorities on the shared ALB.".to_string(),
+            ],
+        }
+    }
+
+    fn remediation(&self) -> Remediation {
+        match self {
+            Self::ClassicLoadBalancer { .. } => Remediation {
+                summary: "Migrate AWS::ElasticLoadBalancing::LoadBalancer to AWS::ElasticLoadBalancingV2::LoadBalancer (ALB) and share via ListenerRules.".to_string(),
+                before_yaml: "LegacyLb:\n  Type: AWS::ElasticLoadBalancing::LoadBalancer\n  Properties:\n    Listeners:\n      - LoadBalancerPort: '80'\n        InstancePort: '8080'\n        Protocol: HTTP".to_string(),
+                after_yaml: "SharedAlb:\n  Type: AWS::ElasticLoadBalancingV2::LoadBalancer\n  Properties:\n    Type: application\n    Scheme: internet-facing\n    Subnets: [!Ref PublicSub1, !Ref PublicSub2]".to_string(),
+                cdk_hint: "new elbv2.ApplicationLoadBalancer(this, 'Alb', { vpc, internetFacing: true })".to_string(),
+            },
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: true,
+            } => Remediation {
+                summary: "Replace non-prod Lambda-only ALB with API Gateway HTTP API (AWS::ApiGatewayV2::Api) or Lambda Function URL ($0.00/mo idle).".to_string(),
+                before_yaml: "DevLambdaAlb:\n  Type: AWS::ElasticLoadBalancingV2::LoadBalancer\n  Properties:\n    Type: application".to_string(),
+                after_yaml: "DevHttpApi:\n  Type: AWS::ApiGatewayV2::Api\n  Properties:\n    Name: dev-http-api\n    ProtocolType: HTTP".to_string(),
+                cdk_hint: "fn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.AWS_IAM }) // or apigwv2.HttpApi".to_string(),
+            },
+            Self::RedundantNonProdAlb {
+                lambda_only_targets: false,
+            } => Remediation {
+                summary: "Import a shared non-prod ApplicationListener and attach an ApplicationListenerRule instead of creating a dedicated ALB per service.".to_string(),
+                before_yaml: "# Dedicated ApplicationLoadBalancedFargateService per service (~$16.43/mo each)".to_string(),
+                after_yaml: "ServiceRule:\n  Type: AWS::ElasticLoadBalancingV2::ListenerRule\n  Properties:\n    ListenerArn: !ImportValue SharedDevAlbListenerArn\n    Priority: 10\n    Conditions:\n      - Field: host-header\n        HostHeaderConfig:\n          Values: [orders.dev.internal]\n    Actions:\n      - Type: forward\n        TargetGroupArn: !Ref OrdersTargetGroup".to_string(),
+                cdk_hint: "sharedListener.addTargets('OrdersTarget', { priority: 10, conditions: [elbv2.ListenerCondition.hostHeaders(['orders.dev.internal'])], targets: [service] });".to_string(),
+            },
         }
     }
 }

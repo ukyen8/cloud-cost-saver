@@ -137,27 +137,69 @@ pub fn check_rds_non_prod_multi_az<L: LineMarker>(
     }
 }
 
-/// Reference us-east-1 Single-AZ On-Demand monthly instance rates (730 hrs) for common RDS classes.
+/// Reference us-east-1 Single-AZ On-Demand monthly instance rates (730 hrs) across
+/// full `t3/t4g/m5/m6i/m6g/m7i/m7g/r5/r6i/r6g/r7i/r7g` RDS families (`micro` through `16xlarge`+).
 /// Disabling Multi-AZ eliminates the 100% standby surcharge (saving 1x Single-AZ monthly cost).
-fn estimate_single_az_rds_monthly_usd(instance_class: &str) -> Option<f64> {
-    let hourly = match instance_class.trim().to_ascii_lowercase().as_str() {
-        "db.t4g.micro" => 0.016,
-        "db.t4g.small" => 0.032,
-        "db.t4g.medium" => 0.065,
-        "db.t4g.large" => 0.129,
-        "db.t3.micro" => 0.017,
-        "db.t3.small" => 0.034,
-        "db.t3.medium" => 0.068,
-        "db.t3.large" => 0.136,
-        "db.m6g.large" | "db.m7g.large" => 0.171,
-        "db.m6g.xlarge" | "db.m7g.xlarge" => 0.342,
-        "db.m5.large" | "db.m6i.large" => 0.178,
-        "db.m5.xlarge" | "db.m6i.xlarge" => 0.356,
-        "db.r6g.large" | "db.r7g.large" => 0.240,
-        "db.r6g.xlarge" | "db.r7g.xlarge" => 0.480,
-        _ => return None,
+pub(crate) fn estimate_single_az_rds_monthly_usd(instance_class: &str) -> Option<f64> {
+    let normalized = instance_class.trim().to_ascii_lowercase();
+    let rest = normalized.strip_prefix("db.")?;
+    let (family, size) = rest.split_once('.')?;
+
+    // Preserve exact AWS list hourly rounding on burstable micro/small/medium tiers
+    let exact_hourly = match (family, size) {
+        ("t4g", "micro") => Some(0.016),
+        ("t4g", "small") => Some(0.032),
+        ("t4g", "medium") => Some(0.065),
+        ("t3", "micro") => Some(0.017),
+        ("t3", "small") => Some(0.034),
+        ("t3", "medium") => Some(0.068),
+        _ => None,
     };
+
+    let hourly = match exact_hourly {
+        Some(h) => h,
+        None => {
+            let large_hourly = match family {
+                "t4g" => 0.129,
+                "t3" => 0.136,
+                "m6g" | "m7g" => 0.171,
+                "m5" | "m6i" => 0.178,
+                "m7i" => 0.187,
+                "r6g" | "r7g" => 0.240,
+                "r5" | "r6i" => 0.250,
+                "r7i" => 0.263,
+                _ => return None,
+            };
+            let mult = rds_size_multiplier_from_large(size)?;
+            large_hourly * mult
+        }
+    };
+
     Some(round_cents(hourly * 730.0))
+}
+
+fn rds_size_multiplier_from_large(size: &str) -> Option<f64> {
+    match size {
+        "micro" => Some(0.125),
+        "small" => Some(0.25),
+        "medium" => Some(0.5),
+        "large" => Some(1.0),
+        "xlarge" => Some(2.0),
+        "2xlarge" => Some(4.0),
+        "3xlarge" => Some(6.0),
+        "4xlarge" => Some(8.0),
+        "6xlarge" => Some(12.0),
+        "8xlarge" => Some(16.0),
+        "9xlarge" => Some(18.0),
+        "10xlarge" => Some(20.0),
+        "12xlarge" => Some(24.0),
+        "16xlarge" => Some(32.0),
+        "18xlarge" => Some(36.0),
+        "24xlarge" => Some(48.0),
+        "32xlarge" => Some(64.0),
+        "48xlarge" => Some(96.0),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -307,5 +349,32 @@ Resources:
 
         check_rds_non_prod_multi_az(&cfn, &mut reporter, &lm, env_tier);
         assert_eq!(reporter.len(), expected_count);
+    }
+
+    #[rstest]
+    #[case("db.t4g.micro", Some(11.68))]
+    #[case("db.t4g.2xlarge", Some(376.68))]
+    #[case("db.t3.medium", Some(49.64))]
+    #[case("db.t3.2xlarge", Some(397.12))]
+    #[case("db.m5.4xlarge", Some(1039.52))]
+    #[case("db.m6i.8xlarge", Some(2079.04))]
+    #[case("db.m6g.2xlarge", Some(499.32))]
+    #[case("db.m7i.large", Some(136.51))]
+    #[case("db.m7i.16xlarge", Some(4368.32))]
+    #[case("db.m7g.16xlarge", Some(3994.56))]
+    #[case("db.r5.large", Some(182.50))]
+    #[case("db.r6i.2xlarge", Some(730.00))]
+    #[case("db.r6g.4xlarge", Some(1401.60))]
+    #[case("db.r7i.16xlarge", Some(6143.68))]
+    #[case("db.r7g.16xlarge", Some(5606.40))]
+    #[case("db.unknown.large", None)]
+    fn test_rds_002_expanded_instance_pricing(
+        #[case] instance_class: &str,
+        #[case] expected_usd: Option<f64>,
+    ) {
+        assert_eq!(
+            estimate_single_az_rds_monthly_usd(instance_class),
+            expected_usd
+        );
     }
 }

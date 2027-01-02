@@ -1,7 +1,10 @@
 pub mod apigateway;
+pub mod cache;
 pub mod cloudwatch;
 pub mod dynamodb;
 pub mod ebs;
+pub mod ecs;
+pub mod elb;
 pub mod lambda;
 pub mod rds;
 pub mod s3;

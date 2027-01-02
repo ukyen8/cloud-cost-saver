@@ -1,5 +1,5 @@
 use crate::error_reporter::ErrorReporter;
-use crate::parsers::cfn::{collect_text_and_refs, AWSResourceType, CloudFormation};
+use crate::parsers::cfn::{collect_text_and_refs, value_as_bool, AWSResourceType, CloudFormation};
 use crate::parsers::config::{EnvTier, Preset, RuleConfig};
 use crate::parsers::LineMarker;
 use crate::rules::report_violation;
@@ -160,6 +160,89 @@ pub fn check_interface_vpc_endpoints<L: LineMarker>(
     }
 }
 
+/// VPC-003: Flag unattached AWS::EC2::EIP resources and avoidable public IPv4 addresses ($3.65/mo per IP).
+pub fn check_avoidable_public_ipv4<L: LineMarker>(
+    cloudformation: &CloudFormation,
+    error_reporter: &mut ErrorReporter,
+    line_marker: &L,
+) {
+    let Some(resources) = &cloudformation.resources else {
+        return;
+    };
+
+    let mut referenced_texts = Vec::new();
+    let mut referenced_refs = Vec::new();
+
+    for resource in resources.values() {
+        if matches!(resource.type_, AWSResourceType::EC2EIP) {
+            continue;
+        }
+        if let Some(props) = &resource.properties {
+            for val in props.values() {
+                collect_text_and_refs(val, &mut referenced_texts, &mut referenced_refs);
+            }
+        }
+    }
+
+    if let Some(outputs) = &cloudformation.outputs {
+        for output in outputs.values() {
+            if let Some(val) = &output.value {
+                collect_text_and_refs(val, &mut referenced_texts, &mut referenced_refs);
+            }
+        }
+    }
+
+    for (key, resource) in resources {
+        match &resource.type_ {
+            AWSResourceType::EC2EIP => {
+                let has_inline_target = resource.properties.as_ref().is_some_and(|p| {
+                    p.contains_key("InstanceId") || p.contains_key("NetworkInterfaceId")
+                });
+                if has_inline_target {
+                    continue;
+                }
+
+                let dotted_prefix = format!("{}.", key);
+                let is_referenced = referenced_refs.iter().any(|r| r == key)
+                    || referenced_texts
+                        .iter()
+                        .any(|t| t == key || t.starts_with(&dotted_prefix));
+                if is_referenced {
+                    continue;
+                }
+
+                report_violation(
+                    cloudformation,
+                    error_reporter,
+                    line_marker,
+                    Box::new(VpcViolation::UnattachedEip),
+                    key,
+                    &[key],
+                );
+            }
+            AWSResourceType::RDSDBInstance => {
+                let is_public = resource
+                    .properties
+                    .as_ref()
+                    .and_then(|p| p.get("PubliclyAccessible"))
+                    .and_then(value_as_bool)
+                    == Some(true);
+                if is_public {
+                    report_violation(
+                        cloudformation,
+                        error_reporter,
+                        line_marker,
+                        Box::new(VpcViolation::PubliclyAccessibleRds),
+                        key,
+                        &[key, "Properties", "PubliclyAccessible"],
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +372,94 @@ Resources:
         let mut reporter = ErrorReporter::new("template.yaml");
 
         check_interface_vpc_endpoints(&cfn, &mut reporter, &lm, env_tier);
+        assert_eq!(reporter.len(), expected_count);
+        assert!((reporter.total_fixed_savings_usd() - expected_fixed_usd).abs() < 0.01);
+    }
+
+    #[rstest]
+    #[case(
+        // Unattached EIP -> $3.65/mo Drop-In violation
+        r#"
+Resources:
+  OrphanEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+"#,
+        1,
+        3.65
+    )]
+    #[case(
+        // EIP attached to NatGateway via !GetAtt -> compliant
+        r#"
+Resources:
+  NatEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+  NatGw:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEip.AllocationId
+      SubnetId: sub-1
+"#,
+        0,
+        0.0
+    )]
+    #[case(
+        // EIP attached via EIPAssociation -> compliant
+        r#"
+Resources:
+  BastionEip:
+    Type: AWS::EC2::EIP
+  BastionAssoc:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt BastionEip.AllocationId
+      InstanceId: i-123456
+"#,
+        0,
+        0.0
+    )]
+    #[case(
+        // RDS DBInstance with PubliclyAccessible: true -> $3.65/mo Drop-In violation
+        r#"
+Resources:
+  PublicDb:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      Engine: postgres
+      DBInstanceClass: db.t4g.micro
+      PubliclyAccessible: true
+"#,
+        1,
+        3.65
+    )]
+    #[case(
+        // Private RDS DBInstance -> compliant
+        r#"
+Resources:
+  PrivateDb:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      Engine: postgres
+      DBInstanceClass: db.t4g.micro
+      PubliclyAccessible: false
+"#,
+        0,
+        0.0
+    )]
+    fn test_vpc_003_avoidable_public_ipv4(
+        #[case] yaml: &str,
+        #[case] expected_count: usize,
+        #[case] expected_fixed_usd: f64,
+    ) {
+        let mut cfn = parse_cloudformation_str(yaml, "template.yaml").unwrap();
+        cfn.resolve_parameters(None, "default");
+        let lm = YamlLineMarker::from_source(yaml, false);
+        let mut reporter = ErrorReporter::new("template.yaml");
+
+        check_avoidable_public_ipv4(&cfn, &mut reporter, &lm);
         assert_eq!(reporter.len(), expected_count);
         assert!((reporter.total_fixed_savings_usd() - expected_fixed_usd).abs() < 0.01);
     }

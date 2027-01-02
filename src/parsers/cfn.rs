@@ -42,6 +42,94 @@ impl CloudFormation {
             .unwrap_or_default()
     }
 
+    /// Returns true if this template defines an S3 or DynamoDB Gateway VPC Endpoint.
+    pub fn has_s3_or_dynamodb_gateway_endpoint(&self) -> bool {
+        let Some(resources) = &self.resources else {
+            return false;
+        };
+        for resource in resources.values() {
+            if let AWSResourceType::EC2VPCEndpoint = &resource.type_ {
+                let Some(properties) = &resource.properties else {
+                    continue;
+                };
+                let ep_type = properties
+                    .get("VpcEndpointType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Gateway");
+                if !ep_type.eq_ignore_ascii_case("Gateway") {
+                    continue;
+                }
+                if let Some(service_name_val) = properties.get("ServiceName") {
+                    let mut texts = Vec::new();
+                    let mut refs = Vec::new();
+                    collect_text_and_refs(service_name_val, &mut texts, &mut refs);
+                    let is_s3_or_ddb = texts.iter().any(|t| {
+                        let lower = t.to_ascii_lowercase();
+                        lower.contains("s3") || lower.contains("dynamodb")
+                    });
+                    if is_s3_or_ddb {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns true if this template defines its own VPC networking topology locally.
+    pub fn defines_local_vpc(&self) -> bool {
+        self.resources.as_ref().is_some_and(|resources| {
+            resources.values().any(|r| {
+                matches!(
+                    r.type_,
+                    AWSResourceType::EC2VPC
+                        | AWSResourceType::EC2Subnet
+                        | AWSResourceType::EC2RouteTable
+                )
+            })
+        })
+    }
+
+    /// Returns true if this template appears to be synthesized by AWS CDK.
+    pub fn is_cdk_synthesized(&self) -> bool {
+        let has_cdk_path = self
+            .resources
+            .as_ref()
+            .is_some_and(|resources| resources.values().any(|r| r.cdk_path.is_some()));
+        if has_cdk_path {
+            return true;
+        }
+        self.parameters.as_ref().is_some_and(|params| {
+            params
+                .get("BootstrapVersion")
+                .and_then(|p| p.default.as_ref())
+                .and_then(value_as_string)
+                .is_some_and(|d| d.contains("/cdk-bootstrap/"))
+        })
+    }
+
+    /// Counts Application Load Balancers (`AWS::ElasticLoadBalancingV2::LoadBalancer` with `Type` omitted or `application`).
+    pub fn count_application_load_balancers(&self) -> usize {
+        let Some(resources) = &self.resources else {
+            return 0;
+        };
+        resources
+            .values()
+            .filter(|r| {
+                if !matches!(r.type_, AWSResourceType::ElbV2LoadBalancer) {
+                    return false;
+                }
+                let lb_type = r
+                    .properties
+                    .as_ref()
+                    .and_then(|p| p.get("Type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("application");
+                lb_type.eq_ignore_ascii_case("application")
+            })
+            .count()
+    }
+
     pub fn resolve_parameters(&mut self, samconfig: Option<&SamConfig>, environment: &str) {
         // 1. Apply parameter overrides from samconfig.toml (global first, then deploy)
         if let Some(samconfig) = samconfig {
@@ -1127,12 +1215,26 @@ pub enum AWSResourceType {
     LambdaFunction,
     LambdaServerlessFunction,
     LambdaEventInvokeConfig,
+    EC2VPC,
+    EC2RouteTable,
+    EC2EIP,
+    EC2EIPAssociation,
     EC2VPCEndpoint,
     EC2NatGateway,
     EC2Subnet,
     EC2Volume,
     EC2LaunchTemplate,
     EC2Instance,
+    ECSTaskDefinition,
+    ECSService,
+    ElastiCacheReplicationGroup,
+    ElastiCacheCacheCluster,
+    OpenSearchDomain,
+    ElasticsearchDomain,
+    ClassicLoadBalancer,
+    ElbV2LoadBalancer,
+    ElbV2TargetGroup,
+    ElbV2Listener,
     AutoScalingLaunchConfiguration,
     ApplicationAutoScalingScalableTarget,
     CloudWatch,
@@ -1166,12 +1268,26 @@ impl AWSResourceType {
             Self::LambdaFunction => "AWS::Lambda::Function",
             Self::LambdaServerlessFunction => "AWS::Serverless::Function",
             Self::LambdaEventInvokeConfig => "AWS::Lambda::EventInvokeConfig",
+            Self::EC2VPC => "AWS::EC2::VPC",
+            Self::EC2RouteTable => "AWS::EC2::RouteTable",
+            Self::EC2EIP => "AWS::EC2::EIP",
+            Self::EC2EIPAssociation => "AWS::EC2::EIPAssociation",
             Self::EC2VPCEndpoint => "AWS::EC2::VPCEndpoint",
             Self::EC2NatGateway => "AWS::EC2::NatGateway",
             Self::EC2Subnet => "AWS::EC2::Subnet",
             Self::EC2Volume => "AWS::EC2::Volume",
             Self::EC2LaunchTemplate => "AWS::EC2::LaunchTemplate",
             Self::EC2Instance => "AWS::EC2::Instance",
+            Self::ECSTaskDefinition => "AWS::ECS::TaskDefinition",
+            Self::ECSService => "AWS::ECS::Service",
+            Self::ElastiCacheReplicationGroup => "AWS::ElastiCache::ReplicationGroup",
+            Self::ElastiCacheCacheCluster => "AWS::ElastiCache::CacheCluster",
+            Self::OpenSearchDomain => "AWS::OpenSearchService::Domain",
+            Self::ElasticsearchDomain => "AWS::Elasticsearch::Domain",
+            Self::ClassicLoadBalancer => "AWS::ElasticLoadBalancing::LoadBalancer",
+            Self::ElbV2LoadBalancer => "AWS::ElasticLoadBalancingV2::LoadBalancer",
+            Self::ElbV2TargetGroup => "AWS::ElasticLoadBalancingV2::TargetGroup",
+            Self::ElbV2Listener => "AWS::ElasticLoadBalancingV2::Listener",
             Self::AutoScalingLaunchConfiguration => "AWS::AutoScaling::LaunchConfiguration",
             Self::ApplicationAutoScalingScalableTarget => {
                 "AWS::ApplicationAutoScaling::ScalableTarget"
@@ -1222,12 +1338,26 @@ impl<'de> Deserialize<'de> for AWSResourceType {
             "AWS::LAMBDA::FUNCTION" => Self::LambdaFunction,
             "AWS::SERVERLESS::FUNCTION" => Self::LambdaServerlessFunction,
             "AWS::LAMBDA::EVENTINVOKECONFIG" => Self::LambdaEventInvokeConfig,
+            "AWS::EC2::VPC" => Self::EC2VPC,
+            "AWS::EC2::ROUTETABLE" => Self::EC2RouteTable,
+            "AWS::EC2::EIP" => Self::EC2EIP,
+            "AWS::EC2::EIPASSOCIATION" => Self::EC2EIPAssociation,
             "AWS::EC2::VPCENDPOINT" => Self::EC2VPCEndpoint,
             "AWS::EC2::NATGATEWAY" => Self::EC2NatGateway,
             "AWS::EC2::SUBNET" => Self::EC2Subnet,
             "AWS::EC2::VOLUME" => Self::EC2Volume,
             "AWS::EC2::LAUNCHTEMPLATE" => Self::EC2LaunchTemplate,
             "AWS::EC2::INSTANCE" => Self::EC2Instance,
+            "AWS::ECS::TASKDEFINITION" => Self::ECSTaskDefinition,
+            "AWS::ECS::SERVICE" => Self::ECSService,
+            "AWS::ELASTICACHE::REPLICATIONGROUP" => Self::ElastiCacheReplicationGroup,
+            "AWS::ELASTICACHE::CACHECLUSTER" => Self::ElastiCacheCacheCluster,
+            "AWS::OPENSEARCHSERVICE::DOMAIN" => Self::OpenSearchDomain,
+            "AWS::ELASTICSEARCH::DOMAIN" => Self::ElasticsearchDomain,
+            "AWS::ELASTICLOADBALANCING::LOADBALANCER" => Self::ClassicLoadBalancer,
+            "AWS::ELASTICLOADBALANCINGV2::LOADBALANCER" => Self::ElbV2LoadBalancer,
+            "AWS::ELASTICLOADBALANCINGV2::TARGETGROUP" => Self::ElbV2TargetGroup,
+            "AWS::ELASTICLOADBALANCINGV2::LISTENER" => Self::ElbV2Listener,
             "AWS::AUTOSCALING::LAUNCHCONFIGURATION" => Self::AutoScalingLaunchConfiguration,
             "AWS::APPLICATIONAUTOSCALING::SCALABLETARGET" => {
                 Self::ApplicationAutoScalingScalableTarget
